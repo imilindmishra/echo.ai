@@ -1,0 +1,26 @@
+# Secrets — never commit
+.env
+.env.*
+!.env.example
+*.bak.*
+
+# Environments / caches
+.venv/
+__pycache__/
+*.pyc
+.cache_caller/
+
+# Test run artifacts (voice_*.wav are recordings produced by test_voice.py)
+voice_*.wav
+*.log
+
+# Editor / OS
+.DS_Store
+
+# Evidence + audit notes stay local
+bakeoff-results/
+perf-audit/
+
+# Google keys
+*credentials*.json
+service-account*.json

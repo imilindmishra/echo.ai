@@ -1,0 +1,52 @@
+﻿Test Clinic Knowledge Base
+1. Physician Details
+Full Name: John Doe
+Preferred Name: Dr. Doe
+Credentials: MD
+Specialty: General Practice (family and internal medicine)
+Medical Group: Test Clinic
+
+
+2. Clinic Information
+Clinic Overview
+Test Clinic is a general practice with two Texas locations, led by Dr. John Doe. The clinic offers check-ups, diagnosis and treatment of common illnesses, and follow-up care for ongoing conditions.
+A. Clinic location -1
+Name: Test Clinic Sugar Land
+Address: 100 Placeholder Street, Sugar Land, TX 00000
+Phone number: 000 000 0000
+Available Days & Times: Tuesday 9 am – 5 pm, Wednesday 1 – 5 pm, Thursday 9 am – 5 pm
+
+
+B. Clinic location -2
+Name: Test Clinic Katy
+Address: 200 Placeholder Avenue, Katy, TX 00000
+Phone number: 000 000 0000
+Available Days & Times: Monday 9 am – 5 pm, Wednesday 9 am – 12 noon
+Friday: clinic closed
+Lunch Break time for both clinics: 12 – 1 pm
+
+
+3. Appointment Information
+New patient allowed: Yes
+Virtual visits: Yes
+Age Restrictions: 18 years and above in age
+No show policy: There may be fees for no-show, call before your appointment to cancel
+Refill turnaround time: 48 hours
+Messages turnaround time: 48 hours
+
+
+4. Provided Services
+Conditions treated by the doctor
+Colds and flu, sore throat, allergies, asthma, high blood pressure, diabetes, high cholesterol, thyroid problems, minor infections, back and joint pain, headaches, stomach problems, skin rashes, weight management.
+Services in the clinic
+Annual physicals and wellness visits, vaccinations, blood tests, urine tests, electrocardiogram (EKG), blood pressure and diabetes management, minor procedures, referrals to specialists.
+
+
+5. Insurances Taken
+    Aetna
+    Blue Cross Blue Shield
+    Cigna
+    Humana
+    Medicare
+    UnitedHealthcare
+    Wellpoint

@@ -1,0 +1,9 @@
+# pinned to the runtime the reference agent was tested on; the agent imports
+# private livekit internals, so bump only after the Gemini spike says to
+livekit-agents[google,silero,turn-detector]==1.7.0
+python-dotenv
+aiohttp
+google-auth
+# dashboard
+fastapi
+uvicorn

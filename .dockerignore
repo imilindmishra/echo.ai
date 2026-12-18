@@ -1,0 +1,31 @@
+# Secrets — belong in LiveKit Cloud secrets, never in the image
+.env
+.env.*
+*.bak.*
+
+# 655 MB — rebuilt inside the image
+.venv/
+__pycache__/
+*.pyc
+
+# ~30 MB of voice fixtures + caller cache, test-only
+voice_*.wav
+.cache_caller/
+bakeoff-results/
+
+# Test + planning material, not runtime
+tests/
+scripts/
+docs/
+perf-audit/
+*.md
+
+# VCS / editor / OS
+.git/
+.gitignore
+.DS_Store
+
+# The dashboard runs separately; a Google key must never be baked into the image
+dashboard/
+*credentials*.json
+service-account*.json
