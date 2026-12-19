@@ -40,7 +40,7 @@ def _invalidate_clinic_cache(clinic_id: str = "", slug: str = "") -> None:
 def get_db() -> firestore.Client:
     global _db_client
     if _db_client is None:
-        project = os.getenv("GOOGLE_CLOUD_PROJECT", "geminisprint26del-4642")
+        project = os.getenv("GOOGLE_CLOUD_PROJECT", "gdp-event-i33rvw")
         database = os.getenv("FIRESTORE_DATABASE", "echo")
         _db_client = firestore.Client(project=project, database=database)
     return _db_client

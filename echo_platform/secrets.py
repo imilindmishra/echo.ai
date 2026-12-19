@@ -9,7 +9,7 @@ logger = logging.getLogger("echo.secrets")
 
 
 def _project_id() -> str:
-    return os.getenv("GOOGLE_CLOUD_PROJECT", "geminisprint26del-4642")
+    return os.getenv("GOOGLE_CLOUD_PROJECT", "gdp-event-i33rvw")
 
 
 @lru_cache(maxsize=64)

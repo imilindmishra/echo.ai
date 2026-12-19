@@ -15,7 +15,6 @@ bakeoff-results/
 
 # Test + planning material, not runtime
 tests/
-scripts/
 docs/
 perf-audit/
 *.md
