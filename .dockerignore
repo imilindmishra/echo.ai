@@ -25,7 +25,6 @@ perf-audit/
 .gitignore
 .DS_Store
 
-# The dashboard runs separately; a Google key must never be baked into the image
-dashboard/
+# A Google key must never be baked into the image
 *credentials*.json
 service-account*.json

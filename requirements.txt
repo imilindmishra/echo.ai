@@ -4,6 +4,9 @@ livekit-agents[google,silero,turn-detector]==1.7.0
 python-dotenv
 aiohttp
 google-auth
-# dashboard
+# multi-tenant platform & dashboard
+google-cloud-firestore
+google-cloud-secret-manager
+python-multipart
 fastapi
 uvicorn

@@ -1,0 +1,38 @@
+# Test Clinic — FAQs, Consultation Fees, Doctors & Policies
+
+## Clinic Overview
+- Clinic Name: Test Clinic
+- Office Phone: 000-000-0000
+- Languages Supported: English, Spanish
+- Physician: Dr. John Doe, MD — Internal Medicine & Primary Care (15 years experience, board-certified).
+
+## Locations & Hours (Central Time)
+- Katy Clinic (Code 744): 100 Example Ave, Katy, TX 77494
+  - Mondays: 9:00 AM – 5:00 PM (closed for lunch 12:00 PM – 1:00 PM)
+  - Wednesdays: 9:00 AM – 12:00 PM
+- Sugar Land Clinic (Code 913): 200 Sample Blvd, Sugar Land, TX 77478
+  - Tuesdays: 9:00 AM – 5:00 PM (closed for lunch 12:00 PM – 1:00 PM)
+  - Wednesdays: 1:00 PM – 5:00 PM
+  - Thursdays: 9:00 AM – 5:00 PM (closed for lunch 12:00 PM – 1:00 PM)
+- Closed Fridays, Saturdays, and Sundays.
+
+## Services Offered
+- Annual physicals and preventive wellness exams
+- Vaccinations and immunizations
+- Chronic care management (hypertension, diabetes, thyroid)
+- Acute sick visits and lab reviews
+
+## Consultation Fees (Self-Pay)
+- New Patient Visit: $160
+- Follow-Up Visit: $95
+- Annual Physical Exam: $185
+- Standard Vaccination Administration: $35 (plus vaccine cost)
+
+## Insurance & Billing
+- Accepts BlueCross BlueShield, Aetna, Cigna, UnitedHealthcare, and Medicare.
+- Co-pays are due at check-in.
+
+## Cancellation & No-Show Policy
+- Please cancel or reschedule at least 24 hours before your appointment.
+- Late cancellations (<24 hours) or no-shows incur a $40 fee.
+- Prescription refills require 48 business hours to process.

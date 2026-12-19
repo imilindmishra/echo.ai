@@ -1,439 +1,461 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Test Clinic – EHR Dashboard</title>
-<style>
-  :root {
-    --navy: #0f1f3a; --navy-2: #1a2d50; --blue: #1d5fd1; --blue-soft: #e6effd;
-    --ink: #0f172a; --muted: #5b6577; --line: #e5e9f0; --bg: #f5f7fb; --card: #fff;
-    --green: #15803d; --green-soft: #dcf5e4; --amber: #a16207; --amber-soft: #fdf1d6;
-    --red: #b91c1c; --red-soft: #fde2e2; --purple: #6d28d9; --purple-soft: #ece4fb;
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; }
-  body { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-         color: var(--ink); background: var(--bg); display: flex; }
-  button, select, input { font: inherit; color: inherit; }
-  :focus-visible { outline: 3px solid #4f8cf7; outline-offset: 2px; border-radius: 6px; }
-  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-  svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 2;
-        stroke-linecap: round; stroke-linejoin: round; }
-
-  /* sidebar */
-  aside { width: 232px; flex: none; background: var(--navy); color: #dbe4f3; display: flex; flex-direction: column; }
-  .brand { display: flex; gap: 12px; align-items: center; padding: 22px 18px 24px; }
-  .brand .logo { width: 38px; height: 38px; border-radius: 9px; background: var(--blue); display: grid; place-items: center; color: #fff; }
-  .brand .logo svg { width: 24px; height: 24px; stroke-width: 3; }
-  .brand b { display: block; font-size: 19px; color: #fff; }
-  .brand span { font-size: 13px; color: #b7c3d9; }
-  nav a { display: flex; align-items: center; gap: 12px; margin: 2px 8px; padding: 11px 14px; border-radius: 8px;
-          color: #dbe4f3; text-decoration: none; font-size: 15px; }
-  nav a:hover { background: var(--navy-2); }
-  nav a[aria-current="page"] { background: var(--blue); color: #fff; font-weight: 600; }
-  nav .badge { margin-left: auto; background: #ef4444; color: #fff; border-radius: 10px; min-width: 20px;
-               padding: 0 6px; font-size: 12px; font-weight: 700; text-align: center; }
-  .conn { margin-top: auto; padding: 18px; border-top: 1px solid var(--navy-2); font-size: 13px; display: flex; gap: 10px; }
-  .conn small { display: block; color: #b7c3d9; font-size: 11.5px; }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: #22c55e; flex: none; margin-top: 4px; }
-  .dot.err { background: #ef4444; }
-
-  /* header */
-  main { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100vh; overflow: auto; }
-  header { display: flex; align-items: center; gap: 14px; padding: 16px 24px; background: var(--card);
-           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-  header h1 { margin: 0; font-size: 22px; }
-  header p { margin: 2px 0 0; color: var(--muted); }
-  .grow { flex: 1; }
-  .ctl { display: flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 8px;
-         background: #fff; padding: 0 10px; height: 40px; }
-  .ctl select { border: 0; background: transparent; height: 38px; padding-right: 4px; min-width: 130px; }
-  .ctl select:focus-visible { outline: none; }
-  .ctl:focus-within { outline: 3px solid #4f8cf7; outline-offset: 1px; }
-  .iconbtn { border: 0; background: transparent; padding: 6px; border-radius: 6px; cursor: pointer; display: grid; place-items: center; color: var(--muted); }
-  .iconbtn:hover { background: var(--bg); color: var(--ink); }
-  .datebox { position: relative; font-weight: 600; padding: 0 6px; min-width: 150px; text-align: center; cursor: pointer; }
-  .datebox input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
-  .auto { display: flex; align-items: center; gap: 8px; color: var(--muted); }
-  .auto .dot { margin: 0; }
-  .spin svg { animation: spin .8s linear; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-
-  /* content */
-  .content { padding: 20px 24px 28px; }
-  .content > .card + .card { margin-top: 18px; }
-  .tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-bottom: 18px; }
-  .tile { border-radius: 12px; padding: 16px; display: flex; gap: 14px; align-items: flex-start; border: 1px solid transparent; }
-  .tile .ic { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: #fff8; }
-  .tile .ic svg { width: 24px; height: 24px; }
-  .tile b { font-size: 28px; display: block; line-height: 1.1; }
-  .tile strong { display: block; font-size: 14px; }
-  .tile small { color: var(--muted); font-size: 12px; }
-  .t-blue { background: var(--blue-soft); border-color: #cfdcf6; } .t-blue .ic { color: var(--blue); }
-  .t-green { background: var(--green-soft); border-color: #c3e9cf; } .t-green .ic { color: var(--green); }
-  .t-amber { background: var(--amber-soft); border-color: #f6e0ad; } .t-amber .ic { color: var(--amber); }
-  .t-red { background: var(--red-soft); border-color: #f7c9c9; } .t-red .ic { color: var(--red); }
-  .t-purple { background: var(--purple-soft); border-color: #dccff6; } .t-purple .ic { color: var(--purple); }
-
-  .grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr); gap: 18px; align-items: start; }
-  .col { display: grid; gap: 18px; min-width: 0; }
-  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; min-width: 0; }
-  .card h2 { margin: 0; font-size: 17px; display: flex; align-items: center; gap: 10px; }
-  .card h2 svg { color: var(--blue); }
-  .card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-  .card-head .grow { min-width: 10px; }
-  .link { color: var(--blue); text-decoration: none; font-weight: 600; font-size: 13px; }
-  .link:hover { text-decoration: underline; }
-  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
-  .tabs button { border: 1px solid var(--line); background: #fff; border-radius: 7px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
-  .tabs button[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
-
-  table { width: 100%; border-collapse: collapse; }
-  th { text-align: left; font-size: 12.5px; color: var(--ink); font-weight: 600; background: #f7f9fc; padding: 8px 10px; }
-  td { padding: 8px 10px; border-top: 1px solid var(--line); vertical-align: top; }
-  td.strong { font-weight: 600; }
-  td.nowrap { white-space: nowrap; }
-  td .sub { display: block; color: var(--muted); font-size: 12px; }
-  .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
-  .p-Confirmed, .p-free { background: var(--green-soft); color: var(--green); }
-  .p-Pending { background: var(--amber-soft); color: var(--amber); }
-  .p-Cancelled, .p-busy { background: var(--red-soft); color: var(--red); }
-  .p-other { background: #eef1f5; color: var(--muted); }
-  .empty { color: var(--muted); padding: 18px 10px; text-align: center; }
-  .error { color: var(--red); }
-
-  .msgs { list-style: none; margin: 0; padding: 0; }
-  .msgs li { display: grid; grid-template-columns: 12px 1fr auto; gap: 4px 10px; padding: 10px 6px; border-top: 1px solid var(--line); }
-  .msgs li:first-child { border-top: 0; }
-  .msgs .bullet { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: transparent; }
-  .msgs .unread .bullet { background: var(--blue); }
-  .msgs b { font-weight: 600; } .msgs time { color: var(--muted); font-size: 12px; white-space: nowrap; }
-  .msgs p { grid-column: 2 / 4; margin: 0; color: #334155; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-  .avail { list-style: none; margin: 0; padding: 0; }
-  .avail li + li { border-top: 1px solid var(--line); }
-  .avail button { width: 100%; display: flex; align-items: center; gap: 10px; border: 0; background: none; padding: 10px 8px; cursor: pointer; text-align: left; }
-  .avail button:hover { background: var(--bg); }
-  .avail b { min-width: 100px; } .avail span { flex: 1; color: #334155; }
-  .avail h3 { margin: 8px 0 2px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
-  .chip { background: var(--blue-soft); color: var(--blue); border-radius: 7px; padding: 3px 9px; font-size: 12px; font-weight: 600; }
-
-  .info { display: grid; grid-template-columns: auto 1fr; gap: 12px 14px; margin: 0; }
-  .info dt { display: flex; gap: 10px; align-items: center; color: #334155; }
-  .info dt svg { color: var(--muted); width: 18px; height: 18px; }
-  .info dd { margin: 0; }
-  .info dd div + div { margin-top: 2px; }
-
-  @media (max-width: 1200px) { .tiles { grid-template-columns: repeat(3, 1fr); } .grid { grid-template-columns: 1fr; } }
-  @media (max-width: 760px) { body { flex-direction: column; } aside { width: auto; } .pair, .tiles { grid-template-columns: 1fr; } main { height: auto; } }
-</style>
-</head>
-<body>
-<aside>
-  <div class="brand">
-    <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></div>
-    <div><b>Test Clinic</b><span>EHR Dashboard</span></div>
-  </div>
-  <nav aria-label="Main">
-    <a href="#/overview" data-page="overview"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Overview</a>
-    <a href="#/appointments" data-page="appointments"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Appointments</a>
-    <a href="#/patients" data-page="patients"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-3.5 3.2-5.5 6.5-5.5s6 2 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5c2 .6 3.2 2.5 3.5 5.5"/></svg>Patients</a>
-    <a href="#/messages" data-page="messages"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12h5"/></svg>Messages<span class="badge" id="badge" hidden></span></a>
-    <a href="#/locations" data-page="locations"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>Locations</a>
-    <a href="#/schedules" data-page="schedules"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Schedules</a>
-  </nav>
-  <div class="conn" role="status">
-    <span class="dot" id="conn-dot"></span>
-    <div><span id="conn-text">Connected to FHIR</span><small>Google Cloud Healthcare API</small></div>
-  </div>
-</aside>
-
-<main>
-  <header>
-    <div class="grow">
-      <h1 id="title">Test Clinic – Overview</h1>
-      <p id="subtitle">Appointments, patients and office messages</p>
-    </div>
-    <label class="ctl">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>
-      <span class="sr-only">Location</span>
-      <select id="loc"><option value="all">All Locations</option></select>
-    </label>
-    <div class="ctl">
-      <button class="iconbtn" id="prev" type="button" aria-label="Previous day"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
-      <label class="datebox"><span id="date-text"></span><span class="sr-only">Date</span><input type="date" id="date"></label>
-      <button class="iconbtn" id="next" type="button" aria-label="Next day"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
-    </div>
-    <div class="auto"><span class="dot" aria-hidden="true"></span>Auto-refresh (10s)</div>
-    <button class="iconbtn" id="refresh" type="button" aria-label="Refresh now" title="Refresh now"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg></button>
-  </header>
-  <div class="content" id="view" aria-live="polite"></div>
-</main>
-
-<script>
-"use strict";
-const TZ = "America/Chicago";
-const ICON = {  // static markup only; never data
-  cal: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M7 14h2M11 14h2M15 14h2M7 17h2M11 17h2"/>',
-  check: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/>',
-  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  x: '<circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/>',
-  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
-  chat: '<path d="M4 5h16v11H9l-5 4z"/>',
-  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.5-3.5 3.2-5.5 6.5-5.5s6 2 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5c2 .6 3.2 2.5 3.5 5.5"/>',
-  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
-  pin: '<path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>',
-  phone: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/>',
-  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c.7-4 4-6 8-6s7.3 2 8 6"/>',
-  chev: '<path d="M9 6l6 6-6 6"/>',
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>echo.ai — Multi-Tenant Voice AI &amp; EHR Dashboard</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'sidebar-bg': '#F3F2EE',
+        'on-sidebar': '#121413',
+        'sidebar-surface': '#FFFFFF',
+        'on-sidebar-surface': '#121413',
+        'sidebar-muted': '#5E625D',
+        'sidebar-border': '#E5E4DF',
+        'sage': '#ECF4F2',
+        'on-sage': '#0F3A36',
+        'pine': '#0F3A36',
+        'pine-hover': '#154A45',
+        'obsidian': '#131615',
+        'obsidian-border': '#262B29',
+        'obsidian-muted': '#9CA3AF',
+        'success': '#15803D',
+        'on-success': '#FFFFFF',
+        'success-container': '#ECFDF5',
+        'on-success-container': '#15803D',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FFFBEB',
+        'on-warning-container': '#B45309',
+        'info': '#0F3A36',
+        'on-info': '#FFFFFF',
+        'info-container': '#ECF4F2',
+        'on-info-container': '#0F3A36',
+        'rose-tint': '#FEF7F7',
+        'rose-border': '#F6D8D8',
+        'light-primary': '#0F3A36',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#154A45',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#5E625D',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#ECF4F2',
+        'light-on-secondary-container': '#0F3A36',
+        'light-tertiary': '#0F3A36',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FAF9F6',
+        'light-on-tertiary-container': '#121413',
+        'light-error': '#B91C1C',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FEF2F2',
+        'light-on-error-container': '#B91C1C',
+        'light-background': '#F3F2EE',
+        'light-on-background': '#121413',
+        'light-surface': '#FFFFFF',
+        'light-surface-dim': '#EAE9E4',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#FAF9F6',
+        'light-surface-container': '#F7F6F2',
+        'light-surface-container-high': '#ECEBE6',
+        'light-surface-container-highest': '#DFDED8',
+        'light-on-surface': '#121413',
+        'light-surface-variant': '#DFDED8',
+        'light-on-surface-variant': '#5E625D',
+        'light-outline': '#7A7D78',
+        'light-outline-variant': '#E6E5E0',
+        'light-inverse-surface': '#131615',
+        'light-inverse-on-surface': '#F8FAF9',
+        'light-inverse-primary': '#34D399',
+        'light-shadow': '#121413',
+        'light-scrim': '#121413',
+        'dark-primary': '#34D399',
+        'dark-on-primary': '#0F3A36',
+        'dark-primary-container': '#154A45',
+        'dark-on-primary-container': '#ECF4F2',
+        'dark-secondary': '#9CA3AF',
+        'dark-on-secondary': '#131615',
+        'dark-secondary-container': '#262B29',
+        'dark-on-secondary-container': '#F8FAF9',
+        'dark-tertiary': '#34D399',
+        'dark-on-tertiary': '#131615',
+        'dark-tertiary-container': '#262B29',
+        'dark-on-tertiary-container': '#F8FAF9',
+        'dark-error': '#FCA5A5',
+        'dark-on-error': '#7F1D1D',
+        'dark-error-container': '#991B1B',
+        'dark-on-error-container': '#FEE2E2',
+        'dark-background': '#131615',
+        'dark-on-background': '#F8FAF9',
+        'dark-surface': '#131615',
+        'dark-surface-dim': '#0C0E0D',
+        'dark-surface-bright': '#1D2220',
+        'dark-surface-container-lowest': '#0C0E0D',
+        'dark-surface-container-low': '#1A1E1D',
+        'dark-surface-container': '#262B29',
+        'dark-surface-container-high': '#343A38',
+        'dark-surface-container-highest': '#454C49',
+        'dark-on-surface': '#F8FAF9',
+        'dark-surface-variant': '#262B29',
+        'dark-on-surface-variant': '#9CA3AF',
+        'dark-outline': '#6B7280',
+        'dark-outline-variant': '#262B29',
+        'dark-inverse-surface': '#FFFFFF',
+        'dark-inverse-on-surface': '#121413',
+        'dark-inverse-primary': '#0F3A36',
+        'dark-shadow': '#000000',
+        'dark-scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'xl': '14px',
+        'sheet': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '32px',
+      },
+      fontFamily: {
+        'display': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'headline': ['"Instrument Serif"', 'sans-serif'],
+        'title': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'body': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.56px', fontWeight: '600' }],
+        'display-lg-mobile': ['24px', { lineHeight: '30px', letterSpacing: '-0.48px', fontWeight: '600' }],
+        'headline-lg': ['30px', { lineHeight: '36px', letterSpacing: '-0.6px', fontWeight: '400' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.4px', fontWeight: '400' }],
+        'title-lg': ['15px', { lineHeight: '22px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-md': ['14px', { lineHeight: '20px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-sm': ['13.5px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['14px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13.5px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.88px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '200ms',
+        'surface-exit': '150ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
 };
-const PAGES = {
-  overview: ["Test Clinic – Overview", "Appointments, patients and office messages"],
-  appointments: ["Appointments", "All appointments for the selected day"],
-  patients: ["Patients", "Most recently updated patients"],
-  messages: ["Office Messages", "Messages and refill requests, newest first"],
-  locations: ["Locations", "Clinic locations and hours"],
-  schedules: ["Schedules", "Slots for the selected day"],
-};
-
-// ---------- helpers (text only, never innerHTML with data) ----------
-function h(tag, attrs, ...kids) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v == null || v === false) continue;
-    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-    else if (k === "class") e.className = v;
-    else e.setAttribute(k, v === true ? "" : v);
-  }
-  for (const k of kids.flat()) if (k != null && k !== false) e.append(k instanceof Node ? k : String(k));
-  return e;
-}
-function icon(name) {
-  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("aria-hidden", "true");
-  s.innerHTML = ICON[name];
-  return s;
-}
-const pill = (label, cls) => h("span", { class: "pill p-" + (cls || label) }, label);
-const statusPill = (label) => pill(label, ["Confirmed", "Pending", "Cancelled"].includes(label) ? label : "other");
-const card = (iconName, title, extra, ...body) =>
-  h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, icon(iconName), title), h("span", { class: "grow" }), extra), ...body);
-function table(cols, rows, emptyText) {
-  if (!rows.length) return h("p", { class: "empty" }, emptyText);
-  return h("table", {},
-    h("thead", {}, h("tr", {}, cols.map(c => h("th", { scope: "col" }, c[0])))),
-    h("tbody", {}, rows.map(r => h("tr", {}, cols.map(c => {
-      const v = c[1](r);
-      return h("td", { class: c[2] || null }, v);
-    })))));
-}
-
-// ---------- state ----------
-const todayCentral = () => new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date());
-const state = { date: todayCentral(), loc: "all", tab: null, page: "overview", locations: [] };
-const $ = (id) => document.getElementById(id);
-
-function shiftDate(days) {
-  const d = new Date(state.date + "T12:00:00Z");
-  d.setUTCDate(d.getUTCDate() + days);
-  setDate(d.toISOString().slice(0, 10));
-}
-function setDate(iso) { state.date = iso; render(); }
-function showDate() {
-  $("date").value = state.date;
-  $("date-text").textContent = new Date(state.date + "T12:00:00Z").toLocaleDateString("en-US",
-    { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
-}
-
-async function api(path, params) {
-  const url = path + (params ? "?" + new URLSearchParams(params) : "");
-  try {
-    const r = await fetch(url, { cache: "no-store" });
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "HTTP " + r.status);
-    setConn(true);
-    return await r.json();
-  } catch (e) {
-    setConn(false, typeof e.message === "string" ? e.message : "Request failed");
-    throw e;
-  }
-}
-function setConn(ok, why) {
-  $("conn-dot").classList.toggle("err", !ok);
-  $("conn-text").textContent = ok ? "Connected to FHIR" : "FHIR unavailable";
-  $("conn-dot").title = ok ? "" : String(why || "");
-}
-function setBadge(n) { $("badge").hidden = !n; $("badge").textContent = n || ""; $("badge").setAttribute("aria-label", n + " unread"); }
-
-async function loadLocations() {
-  if (state.locations.length) return;
-  const { items } = await api("/api/locations");
-  state.locations = items;
-  const sel = $("loc");
-  for (const l of items) sel.append(h("option", { value: l.id }, l.label));
-  sel.value = state.loc;
-}
-
-// ---------- pages ----------
-function tiles(t) {
-  const tile = (cls, ic, n, label, sub) =>
-    h("div", { class: "tile " + cls }, h("div", { class: "ic" }, icon(ic)), h("div", {}, h("b", {}, n), h("strong", {}, label), h("small", {}, sub)));
-  const where = state.loc === "all" ? "all locations" : (state.locations.find(l => l.id === state.loc) || {}).name || state.loc;
-  return h("div", { class: "tiles" },
-    tile("t-blue", "cal", t.total, "Total Appointments", where === "all locations" ? "All locations" : where),
-    tile("t-green", "check", t.confirmed, "Confirmed", "Booked appointments"),
-    tile("t-amber", "clock", t.pending, "Pending", "Awaiting confirmation"),
-    tile("t-red", "x", t.cancelled, "Cancelled", "Selected day"),
-    tile("t-purple", "mail", t.messages, "Office Messages", "New / Unread"));
-}
-
-function locTabs(onPick) {
-  const opts = state.loc === "all" ? [{ id: "all", label: "All" }, ...state.locations] : state.locations.filter(l => l.id === state.loc);
-  if (!opts.some(o => o.id === state.tab)) state.tab = opts[0] ? opts[0].id : "all";
-  return h("div", { class: "tabs", role: "group", "aria-label": "Filter by location" },
-    opts.map(o => h("button", { type: "button", "aria-pressed": String(o.id === state.tab), onclick: () => { state.tab = o.id; onPick(); } }, o.label)));
-}
-
-const apptCols = [
-  ["Time", r => r.time, "strong"],
-  ["Patient", r => r.patient, "strong"],
-  ["Reason", r => [r.reason, r.type && r.type !== r.reason ? h("span", { class: "sub" }, r.type) : null]],
-  ["Location", r => r.locationLabel],
-  ["Status", r => statusPill(r.statusLabel)],
-];
-
-function apptCard(appts) {
-  const wrap = h("div");
-  const draw = () => {
-    const tabs = locTabs(draw);  // settles state.tab first
-    const rows = state.tab === "all" ? appts : appts.filter(a => a.location === state.tab);
-    wrap.replaceChildren(card("cal", "Today's Appointments", tabs,
-      table(apptCols, rows, "No appointments on this day")));
-  };
-  draw();
-  return wrap;
-}
-
-function messagesCard(msgs) {
-  const list = msgs.length
-    ? h("ul", { class: "msgs" }, msgs.map(m => h("li", { class: m.unread ? "unread" : null },
-        h("span", { class: "bullet", "aria-hidden": "true" }),
-        h("b", {}, m.name, m.unread ? h("span", { class: "sr-only" }, " (unread)") : null),
-        h("time", { datetime: m.sent || "" }, m.when),
-        h("p", { title: m.text }, m.text))))
-    : h("p", { class: "empty" }, "No messages");
-  return card("chat", "Office Messages", h("a", { class: "link", href: "#/messages" }, "View All"), list);
-}
-
-function patientsCard(ps) {
-  return card("users", "Recent Patients", h("a", { class: "link", href: "#/patients" }, "View All"),
-    table([["Patient", p => p.name], ["DOB", p => p.dob, "nowrap"], ["Phone", p => p.phone, "nowrap"]], ps, "No patients yet"));
-}
-
-function availCard(avail) {
-  const chip = avail.length === 1 ? h("span", { class: "chip" }, avail[0].label) : null;
-  const body = h("div");
-  for (const a of avail) {
-    if (avail.length > 1) body.append(h("h3", {}, a.label));
-    body.append(a.days.length
-      ? h("ul", { class: "avail" }, a.days.map(d => h("li", {}, h("button", {
-          type: "button", "aria-label": `${a.label}, ${d.label}: ${d.free} slots available. Open schedule`,
-          onclick: () => { state.date = d.date; state.loc = a.location; $("loc").value = a.location; location.hash = "#/schedules"; },
-        }, h("b", {}, d.label), h("span", {}, d.free + (d.free === 1 ? " slot" : " slots") + " available"), icon("chev")))))
-      : h("p", { class: "empty" }, "No free slots ahead"));
-  }
-  if (!avail.length) body.append(h("p", { class: "empty" }, "No locations"));
-  return card("cal", "Upcoming Availability", chip, body);
-}
-
-function infoCard(info) {
-  const row = (ic, label, ...vals) => [h("dt", {}, icon(ic), label), h("dd", {}, vals.map(v => h("div", {}, v)))];
-  const locs = info.locations;
-  return card("info", "Quick Info", null, h("dl", { class: "info" },
-    row("pin", "Locations", locs.map(l => l.label).join("  |  ") || "—"),
-    row("phone", "Office Phone", info.phone || "—"),
-    row("clock", "Hours", ...(locs.length ? locs.map(l => (locs.length > 1 ? l.name + ": " : "") + (l.hours || "—")) : ["—"])),
-    row("user", "Provider", ...(info.providers.length ? info.providers : ["—"]))));
-}
-
-async function overview() {
-  const d = await api("/api/overview", { date: state.date, location: state.loc });
-  setBadge(d.unread);
-  return [tiles(d.tiles),
-    h("div", { class: "grid" },
-      h("div", { class: "col" }, apptCard(d.appointments),
-        h("div", { class: "pair" }, patientsCard(d.patients), availCard(d.availability))),
-      h("div", { class: "col" }, messagesCard(d.messages), infoCard(d.info)))];
-}
-
-async function appointmentsPage() {
-  const d = await api("/api/appointments", { date: state.date, location: state.loc });
-  return card("cal", "Appointments", h("span", { class: "chip" }, d.items.length + " total"),
-    table(apptCols.concat([["Patient phone", r => r.patientPhone]]), d.items, "No appointments on this day"));
-}
-async function patientsPage() {
-  const d = await api("/api/patients");
-  return card("users", "Patients", null, table([["Name", p => p.name, "strong"], ["DOB", p => p.dob], ["Gender", p => p.gender], ["Phone", p => p.phone]], d.items, "No patients yet"));
-}
-async function messagesPage() {
-  const d = await api("/api/messages");
-  setBadge(d.unread);
-  return card("chat", "Office Messages", h("span", { class: "chip" }, d.unread + " unread"), table([
-    ["Received", m => m.when], ["Caller", m => m.name, "strong"], ["Phone", m => m.phone],
-    ["Type", m => m.category === "refill" ? "Refill request" : "Message"], ["Message", m => m.text],
-    ["Status", m => m.unread ? pill("New", "Pending") : pill("Done", "other")]], d.items, "No messages"));
-}
-async function locationsPage() {
-  const d = await api("/api/locations");
-  return card("pin", "Locations", null, table([["Location", l => l.label, "strong"], ["Address", l => l.address],
-    ["Phone", l => l.phone], ["Hours", l => l.hours]], d.items, "No locations"));
-}
-async function schedulesPage() {
-  const d = await api("/api/schedules", { date: state.date, location: state.loc });
-  if (!d.items.length) return card("clock", "Schedules", null, h("p", { class: "empty" }, "No schedules"));
-  return d.items.map(s => card("clock", s.label, h("span", { class: "chip" }, s.free + " free"),
-    table([["Time", x => x.time, "strong"], ["Status", x => pill(x.status === "free" ? "Free" : x.status === "busy" ? "Booked" : x.status, x.status === "free" || x.status === "busy" ? x.status : "other")]],
-      s.slots, "No slots on this day")));
-}
-const RENDER = { overview, appointments: appointmentsPage, patients: patientsPage, messages: messagesPage, locations: locationsPage, schedules: schedulesPage };
-
-// ---------- render loop ----------
-let seq = 0;
-async function render() {
-  const page = (location.hash.match(/^#\/(\w+)/) || [])[1];
-  state.page = RENDER[page] ? page : "overview";
-  const [title, sub] = PAGES[state.page];
-  $("title").textContent = title; $("subtitle").textContent = sub;
-  document.title = title + " – Test Clinic";
-  document.querySelectorAll("nav a").forEach(a => a.dataset.page === state.page ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
-  showDate();
-  const my = ++seq;
-  try {
-    await loadLocations();
-    const out = await RENDER[state.page]();
-    if (my !== seq) return;  // a newer render started; drop this one
-    const view = $("view");
-    const y = view.parentElement.scrollTop;
-    view.replaceChildren(...[out].flat());
-    view.parentElement.scrollTop = y;
-  } catch (e) {
-    if (my !== seq) return;
-    if (!$("view").childElementCount) $("view").replaceChildren(h("p", { class: "empty error" }, "Could not load data from the FHIR store. Retrying every 10 seconds."));
-  }
-}
-
-$("loc").addEventListener("change", e => { state.loc = e.target.value; state.tab = null; render(); });
-$("date").addEventListener("change", e => e.target.value && setDate(e.target.value));
-$("date").addEventListener("click", e => { try { e.target.showPicker(); } catch (_) {} });
-$("prev").addEventListener("click", () => shiftDate(-1));
-$("next").addEventListener("click", () => shiftDate(1));
-$("refresh").addEventListener("click", () => {
-  const b = $("refresh"); b.classList.remove("spin"); void b.offsetWidth; b.classList.add("spin"); render();
-});
-window.addEventListener("hashchange", () => { $("view").replaceChildren(); render(); });
-setInterval(() => { if (!document.hidden) render(); }, 10000);
-render();
 </script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+      --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+      --hairline: rgba(18, 20, 19, 0.08);
+    }
+    [hidden] { display: none !important; }
+    .border-light-outline-variant { border-color: var(--hairline) !important; }
+    .divide-light-outline-variant > :not([hidden]) ~ :not([hidden]) { border-color: var(--hairline) !important; }
+    .sheet-elevated { box-shadow: 0 2px 12px rgba(18, 20, 19, 0.03); }
+    .nav-pill-active { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05); }
+    .btn-pine {
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 1px 1px rgba(15, 58, 54, 0.12);
+      transition: transform 160ms var(--ease-snappy), box-shadow 160ms var(--ease-snappy), background-color 160ms var(--ease-snappy), opacity 160ms var(--ease-snappy);
+    }
+    .btn-pine:hover { transition-duration: 80ms; }
+    .btn-pine:active {
+      transform: scale(0.985);
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+    }
+    .btn-tactile {
+      box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
+      transition: transform 160ms var(--ease-snappy), box-shadow 160ms var(--ease-snappy), background-color 160ms var(--ease-snappy), border-color 160ms var(--ease-snappy);
+    }
+    .btn-tactile:hover { transition-duration: 80ms; }
+    .btn-tactile:active {
+      transform: scale(0.985);
+      box-shadow: inset 0 1px 2px rgba(18, 20, 19, 0.14);
+    }
+    .input-recessed { box-shadow: inset 0 1px 2px rgba(18, 20, 19, 0.03); }
+    h1.font-headline { margin-left: -0.03em; }
+    button svg, a svg { transform: translateY(-0.5px); }
+
+    /* Calm-at-rest table rows */
+    .clinic-row { transition: background-color 160ms var(--ease-snappy); }
+    .clinic-row:hover { background-color: #FAF9F6; transition-duration: 80ms; }
+    .clinic-row .row-actions { opacity: 0.72; transition: opacity 160ms var(--ease-snappy); }
+    .clinic-row:hover .row-actions,
+    .clinic-row:focus-within .row-actions { opacity: 1; transition-duration: 80ms; }
+
+    /* Ambient 2.6s crimson halo pulse */
+    @keyframes haloPulseCrimson {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(185, 28, 28, 0.35); }
+      50% { box-shadow: 0 0 0 5px rgba(185, 28, 28, 0); }
+    }
+    .halo-pulse-crimson { animation: haloPulseCrimson 2.6s var(--ease-out) infinite; }
+
+    /* Call volume bar stagger & hover */
+    @keyframes barEnter {
+      from { transform: scaleY(0.15); opacity: 0; }
+      to { transform: scaleY(1); opacity: 1; }
+    }
+    .volume-bar {
+      transform-origin: bottom;
+      animation: barEnter 420ms var(--ease-out) backwards;
+      animation-delay: calc(var(--i, 0) * 15ms);
+      transition: opacity 160ms var(--ease-snappy), background-color 80ms var(--ease-snappy), transform 120ms var(--ease-snappy);
+    }
+    .volume-chart.is-hovering .volume-bar { opacity: 0.3; }
+    .volume-chart.is-hovering .volume-bar.is-active { opacity: 1; background-color: #0F3A36; }
+
+    /* Digit roll + EHR pulse + sage booking wash + smooth escalation collapse */
+    @keyframes digitRollIn {
+      from { opacity: 0.4; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .digit-roll { animation: digitRollIn 220ms var(--ease-out); }
+
+    @keyframes ehrPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+    .ehr-live-dot { animation: ehrPulse 2.4s var(--ease-out) infinite; }
+
+    @keyframes sageWash {
+      0% { background-color: #ECF4F2; }
+      100% { background-color: transparent; }
+    }
+    .booking-wash { animation: sageWash 1.6s var(--ease-out) forwards; }
+
+    .escalation-card {
+      overflow: hidden;
+      transition: max-height 240ms var(--ease-out), opacity 200ms var(--ease-out), padding 240ms var(--ease-out), border-width 240ms var(--ease-out);
+      max-height: 240px;
+    }
+    .escalation-card.is-collapsing {
+      max-height: 0 !important;
+      opacity: 0 !important;
+      padding-top: 0 !important;
+      padding-bottom: 0 !important;
+      border-top-width: 0 !important;
+      border-bottom-width: 0 !important;
+    }
+
+    /* Popover & Modal entrance */
+    @keyframes popoverIn {
+      from { opacity: 0; transform: translateY(4px) scale(0.97); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    .popover-spring { animation: popoverIn 200ms var(--ease-out) forwards; }
+
+    @keyframes modalIn {
+      from { opacity: 0; transform: scale(0.98) translateY(-6px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .modal-panel-in { animation: modalIn 180ms var(--ease-out) forwards; }
+
+    /* Tactile Dropzone & Grounded Citation Highlight */
+    .dropzone {
+      transition: border-color 160ms var(--ease-snappy), background-color 160ms var(--ease-snappy);
+    }
+    .dropzone.is-dragover {
+      border-style: solid !important;
+      border-color: #0F3A36 !important;
+      background-color: #F2F7F5 !important;
+    }
+    .dropzone-icon { transition: transform 180ms var(--ease-out), color 160ms var(--ease-snappy); }
+    .dropzone.is-dragover .dropzone-icon { transform: translateY(-3px); color: #0F3A36; }
+
+    .grounded-sentence {
+      transition: background-color 180ms var(--ease-snappy), text-decoration-color 180ms var(--ease-snappy);
+      text-decoration: underline;
+      text-decoration-color: transparent;
+      text-underline-offset: 3px;
+      border-radius: 3px;
+    }
+    .grounded-sentence.is-highlighted {
+      background-color: #ECF4F2;
+      text-decoration-color: #0F3A36;
+    }
+    @keyframes chipPop {
+      from { opacity: 0; transform: scale(0.94) translateY(3px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .chip-pop-in { animation: chipPop 200ms var(--ease-out) forwards; }
+
+    /* Language chips & Dirty Pill */
+    .lang-chip { transition: transform 180ms var(--ease-out), opacity 160ms var(--ease-out); }
+    .lang-chip.is-removing { opacity: 0; transform: scale(0.88); }
+    @keyframes chipIn {
+      from { opacity: 0; transform: scale(0.9); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    .lang-chip-in { animation: chipIn 180ms var(--ease-out); }
+
+    @keyframes pillUp {
+      from { opacity: 0; transform: translate(-50%, 10px) scale(0.97); }
+      to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+    }
+    .dirty-pill-in { animation: pillUp 200ms var(--ease-out) forwards; }
+
+    /* Obsidian deck rim pulse on escalation & Cross-pane linking */
+    @keyframes crimsonRimPulse {
+      0% { box-shadow: 0 0 0 0 rgba(185, 28, 28, 0.55); border-color: rgba(185, 28, 28, 0.75); }
+      60% { box-shadow: 0 0 0 8px rgba(185, 28, 28, 0); border-color: rgba(185, 28, 28, 0.65); }
+      100% { box-shadow: 0 0 0 0 rgba(185, 28, 28, 0); border-color: #2A312E; }
+    }
+    .obsidian-escalating { animation: crimsonRimPulse 1.6s var(--ease-out); }
+
+    .trace-node, .cite-link {
+      transition: background-color 160ms var(--ease-snappy), border-color 160ms var(--ease-snappy), box-shadow 160ms var(--ease-snappy);
+    }
+    .trace-node.is-linked {
+      background-color: #ECF4F2;
+      border-radius: 8px;
+      padding: 6px 8px;
+      margin: -6px -8px;
+      box-shadow: 0 0 0 1px rgba(15, 58, 54, 0.25);
+    }
+    .cite-link.is-linked {
+      box-shadow: 0 0 0 1.5px #0F3A36;
+      background-color: #DDECE8;
+    }
+
+    /* Page-specific Shimmer Skeletons (Alabaster light & Obsidian dark) */
+    @keyframes skelShimmer {
+      0% { background-position: -200% 0; }
+      100% { background-position: 200% 0; }
+    }
+    .skel {
+      background: linear-gradient(90deg, #ECEBE6 25%, #F7F6F2 50%, #ECEBE6 75%);
+      background-size: 200% 100%;
+      animation: skelShimmer 1.4s ease-in-out infinite;
+      border-radius: 6px;
+    }
+    .skel-dark {
+      background: linear-gradient(90deg, #1D2220 25%, #2B322F 50%, #1D2220 75%);
+      background-size: 200% 100%;
+      animation: skelShimmer 1.4s ease-in-out infinite;
+      border-radius: 6px;
+    }
+  </style>
+</head>
+<body class="bg-light-background text-light-on-surface font-body antialiased">
+
+  <div id="appShell" class="min-h-screen flex bg-light-background p-3 gap-3">
+    <!-- Seamless Alabaster Left Rail (224px) -->
+    <aside id="sidebar" class="w-56 shrink-0 bg-sidebar-bg text-on-sidebar flex flex-col justify-between py-2">
+      <div>
+        <!-- Wordmark -->
+        <div class="px-3 pt-2 pb-3 flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-pine" aria-hidden="true"></span>
+            <span class="font-title text-title-lg text-on-sidebar tracking-tight">echo.ai</span>
+          </div>
+          <span class="font-mono text-mono-sm text-sidebar-muted">v4.2</span>
+        </div>
+
+        <!-- Workspace Switcher (⌘K Trigger) -->
+        <div class="px-2 pb-4">
+          <button id="workspaceSwitcherBtn" type="button" title="Switch clinic or jump (⌘K)" class="w-full h-9 px-2.5 rounded bg-light-surface border border-sidebar-border hover:border-light-surface-variant btn-tactile transition-colors duration-state-change flex items-center justify-between text-left">
+            <span class="inline-flex items-center gap-2 min-w-0">
+              <span id="switcherDot" class="w-1.5 h-1.5 rounded-full bg-success shrink-0" aria-hidden="true"></span>
+              <span id="switcherLabel" class="font-title text-title-sm text-on-sidebar truncate">All Clinics</span>
+            </span>
+            <svg class="w-3.5 h-3.5 text-sidebar-muted shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"></path><path d="m7 9 5-5 5 5"></path></svg>
+          </button>
+          <div id="isoStatusLine" class="mt-1.5 px-1 font-mono text-[11px] text-sidebar-muted truncate">⌘K to switch · Strict Isolation</div>
+        </div>
+
+        <!-- Navigation -->
+        <nav id="mainNav" aria-label="Main navigation" class="px-2 space-y-1">
+          <a href="/" data-view="platform" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded text-left text-sidebar-muted hover:text-on-sidebar hover:bg-light-surface/60 text-body-sm transition-colors duration-state-change">
+            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="3" rx="1"></rect><rect width="7" height="7" x="14" y="14" rx="1"></rect><rect width="7" height="7" x="3" y="14" rx="1"></rect></svg>
+            <span>Platform Overview</span>
+          </a>
+          <a href="/operations" data-view="operations" class="nav-btn w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded text-left text-sidebar-muted hover:text-on-sidebar hover:bg-light-surface/60 text-body-sm transition-colors duration-state-change">
+            <span class="flex items-center gap-2.5">
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"></rect><path d="M16 2v4"></path><path d="M8 2v4"></path><path d="M3 10h18"></path></svg>
+              <span>Daily Operations</span>
+            </span>
+            <span id="sidebarEscalationBadge" hidden class="inline-flex items-center gap-1 font-mono text-mono-sm text-light-error tabular-nums">
+              <span class="w-1.5 h-1.5 rounded-full bg-light-error" aria-hidden="true"></span>
+              <span id="sidebarEscalationCount">0</span>
+            </span>
+          </a>
+          <a href="/config" data-view="config" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded text-left text-sidebar-muted hover:text-on-sidebar hover:bg-light-surface/60 text-body-sm transition-colors duration-state-change">
+            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path><circle cx="12" cy="12" r="3"></circle></svg>
+            <span>Clinic Configuration</span>
+          </a>
+          <a href="/test-call" data-view="testcall" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded text-left text-sidebar-muted hover:text-on-sidebar hover:bg-light-surface/60 text-body-sm transition-colors duration-state-change">
+            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+            <span>Live Test Call</span>
+          </a>
+          <a href="/onboarding" data-view="onboarding" class="nav-btn w-full flex items-center gap-2.5 px-2.5 py-2 rounded text-left text-sidebar-muted hover:text-on-sidebar hover:bg-light-surface/60 text-body-sm transition-colors duration-state-change">
+            <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M8 12h8"></path><path d="M12 8v8"></path></svg>
+            <span>Onboard New Clinic</span>
+          </a>
+        </nav>
+      </div>
+
+      <!-- Compact System Health & Admin Row -->
+      <div class="px-3 pt-3 border-t border-sidebar-border flex items-center gap-2.5">
+        <span id="healthDot" class="w-2.5 h-2.5 rounded-full bg-success shrink-0" aria-hidden="true"></span>
+        <div class="min-w-0">
+          <p id="healthLabel" class="font-title text-title-sm text-on-sidebar truncate">Shared Agent Online</p>
+          <p class="font-mono text-[11px] text-sidebar-muted truncate">Firestore · FHIR R4 · LiveKit</p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Inset Workspace Sheet -->
+    <main id="workspaceMain" class="flex-1 min-w-0 bg-light-surface rounded-sheet border border-light-outline-variant sheet-elevated p-8 overflow-y-auto"></main>
+  </div>
+
+  <!-- Bottom-Right Obsidian Undo Toast -->
+  <div id="undoToast" hidden class="popover-spring fixed bottom-6 right-6 z-40 rounded-lg bg-obsidian text-dark-on-surface px-4 py-2.5 shadow-xl border border-obsidian-border flex items-center gap-3">
+    <span id="undoToastText" class="font-body text-body-sm">Saved</span>
+    <button type="button" id="undoActionBtn" hidden class="font-label text-label-md text-dark-primary hover:underline">Undo</button>
+  </div>
+
+  <!-- ⌘K Quick-Switcher Modal -->
+  <div id="cmdkModal" hidden class="fixed inset-0 z-50 flex items-start justify-center pt-24 px-4 bg-light-on-surface/20 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label="Quick switcher">
+    <div class="w-full max-w-lg rounded-xl bg-light-surface border border-light-outline-variant shadow-2xl overflow-hidden modal-panel-in">
+      <div class="flex items-center gap-3 px-4 py-3 border-b border-light-outline-variant">
+        <svg class="w-4 h-4 text-light-on-surface-variant shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+        <input id="cmdkInput" type="text" placeholder="Jump to any clinic, operations, config, onboarding, or test call…" class="flex-1 bg-transparent border-0 text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:ring-0 p-0">
+        <kbd class="px-1.5 py-0.5 rounded bg-light-surface-container-low border border-light-outline-variant font-mono text-mono-sm text-light-on-surface-variant">ESC</kbd>
+      </div>
+      <div id="cmdkResults" class="max-h-80 overflow-y-auto divide-y divide-light-outline-variant"></div>
+    </div>
+  </div>
+
+  <audio id="lkAudio" autoplay></audio>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

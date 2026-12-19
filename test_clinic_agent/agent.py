@@ -858,6 +858,11 @@ class CallState:
     # E3 (F-003): a completed lookup handed to the next state at the transition,
     # injected into its context by on_enter once its tools are attached
     pending_pair: tuple | None = None
+    # Active STT-drop & noise recovery bookkeeping
+    consecutive_stt_drops: int = 0
+    last_drop_recovery_at: float = 0.0
+    drop_recovery_task: object = None
+    last_real_activity_at: float = 0.0
     # Item 6: the transfer fallback line has been spoken; end_call refusals used
     transfer_fallback: bool = False
     last_readback: str = ""  # the callback number code last read back (no repeat on a re-save)
@@ -1574,7 +1579,8 @@ _CODE_SPOKEN = (frozenset(ACK.values()) | frozenset(t for _, t in FILLER_LADDER)
                 | {"One moment while I take care of that.", _PULLING_UP, _STALL_EXIT, _STILL_THERE,
                    "Sure.", APPTS_ENTRY_LINE})  # P2.9 / P2.2
 # the message-taking fallback line carries the office number, so match its head
-_CODE_SPOKEN_PREFIXES = ("Happy to take a message for the office",)
+_CODE_SPOKEN_PREFIXES = ("Happy to take a message for the office",
+                        "Sorry, I wasn't able to hear you clearly")
 # the subset that covers a backend wait: after one of these the model still owes the result
 # P2.9 (L2 voice_vad_miss 2026-09-30): "Sure." is an acknowledgement that still owes
 # the answer — counted as holding the floor, the name question waited 13 s for "Okay."
@@ -1715,23 +1721,181 @@ def _spelled_readback_ok(context: RunContext, args: dict) -> tuple:
 _CLINIC_RE = re.compile(r"katy|katie|sugar\s*land|sugarland", re.I)
 
 
+def _tenant_locations() -> list[tuple[str, str]]:
+    """Return [(code, name), ...] for active tenant clinic, else Test Clinic fallback."""
+    try:
+        from echo_platform.tenant_context import active_tenant_clinic
+        clinic = active_tenant_clinic.get()
+    except Exception:
+        clinic = None
+    if clinic is not None and getattr(clinic, "locations", None):
+        pairs = [
+            (str(loc.code), str(loc.name))
+            for loc in clinic.locations
+            if getattr(loc, "code", "") and getattr(loc, "name", "")
+        ]
+        if pairs:
+            return pairs
+    return [("744", "Katy"), ("913", "Sugar Land")]
+
+
+def _is_legacy_test_clinic(locs: list[tuple[str, str]] | None = None) -> bool:
+    locs = locs if locs is not None else _tenant_locations()
+    return {c for c, _ in locs} == {"744", "913"}
+
+
+def _unique_loc_tokens(locs: list[tuple[str, str]]) -> dict[str, list[str]]:
+    """Return non-shared words (>=4 chars) per location name so 'Downtown' matches 'Downtown Houston'."""
+    word_counts: dict[str, int] = {}
+    per_loc: dict[str, list[str]] = {}
+    generic = {"clinic", "office", "center", "centre", "medical", "family", "health", "hospital", "care"}
+    for _, name in locs:
+        words = [w.lower() for w in re.findall(r"[a-zA-Z0-9]+", name) if len(w) >= 4]
+        uniq_in_name = list(dict.fromkeys(words))
+        per_loc[name] = uniq_in_name
+        for w in uniq_in_name:
+            word_counts[w] = word_counts.get(w, 0) + 1
+    return {
+        name: [w for w in words if word_counts.get(w, 0) == 1 and w not in generic]
+        for name, words in per_loc.items()
+    }
+
+
+def _tenant_clinic_re() -> re.Pattern:
+    locs = _tenant_locations()
+    if _is_legacy_test_clinic(locs):
+        return _CLINIC_RE
+    uniq_tokens = _unique_loc_tokens(locs)
+    parts: list[str] = []
+    for _, name in locs:
+        nm = name.strip()
+        if not nm:
+            continue
+        parts.append(rf"\b{re.escape(nm)}\b")
+        compact = re.sub(r"\s+", "", nm)
+        if compact.lower() != nm.lower():
+            parts.append(rf"\b{re.escape(compact)}\b")
+        for tok in uniq_tokens.get(name, ()):
+            parts.append(rf"\b{re.escape(tok)}\b")
+    return re.compile("|".join(parts) if parts else r"$^", re.I)
+
+
+def _tenant_clinic_question() -> str:
+    locs = _tenant_locations()
+    if len(locs) <= 1:
+        return ""
+    if _is_legacy_test_clinic(locs):
+        return CLINIC_Q
+    names = [name for _, name in locs]
+    if len(names) == 2:
+        return f"Which location works better for you, {names[0]} or {names[1]}?"
+    return f"Which location works better for you, {', '.join(names[:-1])}, or {names[-1]}?"
+
+
+def _tenant_loc_name(code: str) -> str:
+    c = (code or "").strip()
+    mapping = {k: v for k, v in _tenant_locations()}
+    if _is_legacy_test_clinic():
+        mapping.setdefault("744", "Katy")
+        mapping.setdefault("913", "Sugar Land")
+    return mapping.get(c, c)
+
+
+def _tenant_other_loc(current_loc: str) -> str:
+    locs = _tenant_locations()
+    cur = (current_loc or "").strip().lower()
+    for _, name in locs:
+        if name.lower() != cur and name.lower() not in cur:
+            return name
+    return locs[0][1] if locs else "the other clinic"
+
+
+def _tenant_loc_pairs_str() -> str:
+    return ", ".join(f"'{code}' {name}" for code, name in _tenant_locations())
+
+
+def _adapt_prompt_for_tenant(prompt: str, clinic) -> str:
+    """Replace Test Clinic / Katy / Sugar Land / Dr. Doe text when a different tenant clinic is active."""
+    if clinic is None or getattr(clinic, "clinic_id", "") == "clinic-test":
+        return prompt
+    locs = [
+        (str(loc.code), str(loc.name), getattr(loc, "hours_text", "") or "", getattr(loc, "address", "") or "")
+        for loc in (getattr(clinic, "locations", None) or [])
+        if getattr(loc, "code", "") and getattr(loc, "name", "")
+    ]
+    if not locs:
+        locs = [("main", clinic.name, "", "")]
+    loc_codes_str = " and ".join(f"{name} (code {code})" for code, name, _, _ in locs)
+    code_map_str = ", ".join(f"{name} {code}" for code, name, _, _ in locs)
+    loc_choice_q = (
+        f"Use location code {locs[0][0]} ({locs[0][1]}) automatically — this clinic has one location."
+        if len(locs) == 1
+        else _tenant_clinic_question()
+    )
+    hours_summary = "; ".join(
+        f"{name} (code {code}): {hrs or 'See schedule'}" + (f", {addr}" if addr else "")
+        for code, name, hrs, addr in locs
+    )
+    docs = getattr(clinic, "doctors", None) or []
+    primary_doc = docs[0].name if docs else "the scheduled physician"
+    doc_list = ", ".join(f"{d.name} ({d.specialty})" for d in docs) or "On-duty clinicians"
+
+    out = prompt
+    out = re.sub(
+        r"The clinic is Test Clinic.*?directly\.",
+        f"The clinic is {clinic.name}. Providers include {doc_list}, and {primary_doc} is one of the primary physicians whose schedule you book.",
+        out,
+        flags=re.S,
+    )
+    out = out.replace("toward booking with Dr. Doe", f"toward booking with {primary_doc}")
+    out = re.sub(
+        r"Clinics:\s*Katy \(code 744\) and Sugarland \(code 913\)\.",
+        f"Clinic locations: {loc_codes_str}.",
+        out,
+    )
+    out = re.sub(
+        r"Sugarland:\s*Test Clinic Sugar Land.*?No-shows may incur a fee — call ahead to cancel\.",
+        f"{hours_summary}. Phone: {clinic.office_phone or 'on file'}. Providers: {doc_list}. Use search_clinic_kb for exact fees, insurance, and clinic policies.",
+        out,
+        flags=re.S,
+    )
+    out = re.sub(
+        r"You are reading speech-to-text.*?Act on the part you recognise instead of re-asking\.",
+        f"You are reading speech-to-text, which may slightly misspell location names ({loc_codes_str}). Match clear phonetics to this clinic's configured locations, and if audio is unclear or garbled politely ask the caller to repeat rather than guessing.",
+        out,
+        flags=re.S,
+    )
+    out = out.replace('"Have you seen Dr. Doe before?"', '"Have you been seen at this clinic before?"')
+    out = out.replace('"Which clinic works better for you, Katy or Sugarland?"', f'"{loc_choice_q}"')
+    out = out.replace("NP: Katy is very limited, Sugarland usually better.", "")
+    out = out.replace("(Sugarland and Katy run on different days)", "(check alternate locations if available)")
+    out = re.sub(
+        r'For example:\s*"I don\'t see anything at Sugar Land this week — would Katy work, or shall I look at next week\?"',
+        "For example, offer another location at this clinic (if one exists) or offer to check next week.",
+        out,
+    )
+    out = re.sub(
+        r"\(its clinicCode:\s*Sugarland 913,\s*Katy 744\)",
+        f"(use its clinicCode from: {code_map_str})",
+        out,
+    )
+    out = out.replace("Test Clinic", clinic.name).replace("Dr. Doe", primary_doc)
+    return out
+
+
 def _clinic_offered(context: RunContext) -> bool:
-    """The agent named a clinic to the caller — or, I11 (RM_MzqYaJRSdznr
-    2026-09-25), the caller is moving/cancelling an appointment whose clinic the
-    appointment list already carries (the save-side gate exempted these states;
-    this one refused the reschedule's get-slots and the model re-asked a
-    question the caller had answered)."""
+    """The agent named a clinic location to the caller, or clinic has a single location,
+    or reschedule/cancel already has appointments on file."""
     here = getattr(getattr(context.session, "current_agent", None), "state_name", "")
     state = getattr(context.session, "userdata", None)
     if here in APPT_FIRST_STATES and state is not None and _appointments_on_file(state):
         return True
-    # I11 (L1 control 2026-09-26, book-ten-slots): the caller's OWN clinic words
-    # count too — the save-side gate already accepts them, so the value on
-    # file was the caller's and this gate still refused the search as a guess
-    # ("Sugar Land please, whatever is earliest" -> "Which clinic works better
-    # for you?"). What stays refused is a clinic nobody said (RM_3p8J9uiBN55T).
+    locs = _tenant_locations()
+    if len(locs) <= 1:
+        return True
+    rx = _tenant_clinic_re()
     return any(
-        _CLINIC_RE.search(item.text_content or "")
+        rx.search(item.text_content or "")
         for item in context.session.history.items
         if getattr(item, "type", "") == "message" and item.role in ("assistant", "user")
     )
@@ -1960,13 +2124,21 @@ def _patient_type_evidenced(context: RunContext, pt: str) -> tuple:
 
 async def _http_send(cfg: dict, params: dict, headers: dict, raw_args: dict,
                      timeout: aiohttp.ClientTimeout) -> str:
-    """H1: the backend layer alone. Everything a call must survive on the way to
-    the EHR (required vars, C1, the clinic gate, the ack, response vars, slot
-    compression) stays in _http_call above it, so the L1 harness stubs THIS and
-    scores the gates we ship. The tools run on the clinic's FHIR store (ehr.py);
-    `params` is the rendered query-param dict, `headers` is unused (no backend
-    auth header any more). Raises on failure; the caller words the outcome for
-    the model."""
+    """H1: the backend layer alone. Dispatches to the session-bound multi-tenant
+    EHRConnector when active, falling back to Phase 1 ehr.call() in standalone/test mode."""
+    try:
+        from echo_platform.tenant_context import active_tenant_connector, record_trace_event
+        conn = active_tenant_connector.get()
+    except Exception:
+        conn = None
+        record_trace_event = None
+    t0 = time.monotonic()
+    if conn is not None:
+        out = await asyncio.wait_for(conn.call_tool(cfg["name"], params, raw_args or {}), timeout.total)
+        if record_trace_event is not None:
+            record_trace_event(cfg["name"], f"Scoped EHR ({conn.clinic_id}) → {out[:120]}",
+                               ms=int((time.monotonic() - t0) * 1000))
+        return out
     return await asyncio.wait_for(ehr.call(cfg["name"], params, raw_args or {}), timeout.total)
 
 
@@ -2007,11 +2179,10 @@ async def _http_call(cfg: dict, raw_args: dict, context: RunContext,
         logger.info("clinic gate: refused get-slots — the caller was never "
                     "offered a clinic (location=%r came from nowhere)",
                     state.vars.get("desired_appointment_location"))
-        # I14: one instruction in the caller's words, no internals to paraphrase
-        return ("REFUSED: get-slots did NOT run — the caller has not been offered a "
-                "clinic. Ask, as your whole turn: \"Which clinic works better for you, "
-                "Katy or Sugarland?\" Save desired_appointment_location from their "
-                "answer ('913' Sugarland, '744' Katy) and call get-slots again. Do not "
+        q_ask = _tenant_clinic_question() or "Which location works better for you?"
+        return (f"REFUSED: get-slots did NOT run — the caller has not been offered a "
+                f"clinic. Ask, as your whole turn: \"{q_ask}\" Save desired_appointment_location "
+                f"from their answer ({_tenant_loc_pairs_str()}) and call get-slots again. Do not "
                 "mention any openings yet.")
     here_ = getattr(getattr(context.session, "current_agent", None), "state_name", "")
     staff = here_ == "reschedule" and cfg["name"] == "get-slots" \
@@ -2619,7 +2790,7 @@ async def _http_tool(cfg: dict, raw_args: dict, context: RunContext) -> str:
             if prev is not None:
                 logger.info("get-slots: same search as before (%s) — answered from this call", skey)
                 if '"totalSlots": 0' in prev or "no_slots_found" in prev:
-                    loc = {"744": "Katy", "913": "Sugar Land"}.get(state.vars.get("desired_appointment_location", ""), "that clinic")
+                    loc = _tenant_loc_name(state.vars.get("desired_appointment_location", "")) or "that clinic"
                     return (f"SAME SEARCH, already done: {loc} has no openings for that timeframe — "
                             "searching again changes nothing. Tell the caller plainly, and offer the "
                             "other clinic or a message for the office.")
@@ -2830,13 +3001,16 @@ def _gate_and_save(context: RunContext, here: str, raw_args: dict) -> tuple:
     # cancel/reschedule know the clinic from the appointment list;
     # everywhere else the caller must have named it (GHQ saved 744
     # into 30s of silence)
-    if args.get("desired_appointment_location") in ("744", "913") \
+    _locs = _tenant_locations()
+    _valid_codes = {c for c, _ in _locs}
+    if args.get("desired_appointment_location") in _valid_codes \
             and here not in APPT_FIRST_STATES \
-            and not _CLINIC_RE.search(_history_text(context, "user")):
-        refused.append("REFUSED desired_appointment_location: the caller has not "
-                       "named a clinic. Ask, as your whole turn: \"Which clinic "
-                       "works better for you, Katy or Sugarland?\" and save only "
-                       "what they answer.")
+            and len(_locs) > 1 \
+            and not _tenant_clinic_re().search(_history_text(context, "user")):
+        q_ask = _tenant_clinic_question() or "Which location works better for you?"
+        refused.append(f"REFUSED desired_appointment_location: the caller has not "
+                       f"named a clinic. Ask, as your whole turn: \"{q_ask}\" and save only "
+                       f"what they answer ({_tenant_loc_pairs_str()}).")
         args.pop("desired_appointment_location")
     if args.get("patient_type") in ("NP", "F/U"):
         ok, why = _patient_type_evidenced(context, args["patient_type"])
@@ -3142,6 +3316,12 @@ def _make_handler(agent: "BaseStateAgent", cfg: dict):
                             "Wait for their answer: if yes, ask what the message is (one "
                             "question, then save_info message_for_office); if no, ask for "
                             "the number again.")
+            if cfg["name"] == "save_name" and not refused \
+                    and isinstance(agent, NameCollectorAgent) \
+                    and state.vars.get("name_status") in ("confirmed", "best_effort", "refused"):
+                dest = getattr(agent, "return_to", CONFIG["starting_state"])
+                logger.info("Collapsed save_name(%s) -> %s handoff directly", state.vars.get("name_status"), dest)
+                return StateAgent(dest, chat_ctx=agent.trimmed_ctx())
             return "Saved."
         return handler, _schema_from_variables(cfg)
 
@@ -3424,16 +3604,10 @@ def _empty_slots_offer(rest, state) -> str | None:
         loc = (json.loads(fc.arguments or "{}").get("actorLocation") or "").strip()
     except (json.JSONDecodeError, TypeError):
         pass
-    # actorLocation is an ID ("744=Katy, 913=Sugarland"); never speak a raw ID —
-    # measured: the first live run said "anything open at 913"
-    loc = {"744": "Katy", "913": "Sugar Land"}.get(loc, loc)
+    loc = _tenant_loc_name(loc)
     if not re.search(r"[a-zA-Z]", loc):
         loc = ""
     at = f" at {loc}" if loc else ""
-    # A1 (RM_egQgEbPpT6bP): a ONE-DAY search came back empty and the caller heard
-    # "Nothing's open at Sugar Land in the next few weeks" — minutes after Oct 27/28
-    # were offered there. A day search says that day, and proves nothing about the
-    # clinic, so it never counts toward "either clinic".
     day = re.search(r"\d{4}-\d{2}-\d{2}", str(state.vars.get("slot_search_specific_date") or ""))
     if data.get("searchMode") == "day":
         if day:
@@ -3442,14 +3616,11 @@ def _empty_slots_offer(rest, state) -> str | None:
                     "Shall I check the rest of that week?")
         return f"Nothing's open{at} that day. Shall I check the rest of that week?"
     state.empty_slot_offers += 1
-    other = "Sugar Land" if "katy" in loc.lower() else "Katy"
-    # RM_9nYBt4sL2mE8: Katy has no follow-up openings for weeks, and "would next
-    # week work?" after next week had just been searched got "The what?". A search
-    # already reaches the booking horizon, so the only real next step is the other
-    # clinic — then a message. Said once per clinic; never a range already tried.
+    locs = _tenant_locations()
+    other = _tenant_other_loc(loc) if len(locs) > 1 else ""
     if loc:
         state.empty_clinics.add(loc)
-    if len(state.empty_clinics) >= 2 or (not loc and state.empty_slot_offers > 1):
+    if not other or len(state.empty_clinics) >= min(2, len(locs)) or (not loc and state.empty_slot_offers > 1):
         return ("Nothing's open at either clinic in the next few weeks. Shall I take a "
                 "message so the office can call you when something opens?")
     if state.empty_slot_offers > 1:
@@ -3570,11 +3741,9 @@ def _question_loop(items) -> bool:
         if t == "function_call":
             break  # an action inside the span: legit flow up to here
         if t == "message" and getattr(i, "role", "") == "assistant" \
-                and _SPELLBACK_RE.search(i.text_content or ""):
-            # the name specialist's spell-back IS actioned (save_name follows
-            # it) but the handoff snapshot carries no tool items, so back in
-            # identity the two spell-backs read as an unactioned loop: K6 then
-            # forced the DOB save without its readback (item6k, 2026-09-22)
+                and (_SPELLBACK_RE.search(i.text_content or "") or _is_code_spoken(i.text_content)):
+            # the name specialist's spell-back and code-spoken recovery lines
+            # are not unactioned LLM question loops
             break
         if t == "message" and i.text_content:
             span.append(i)
@@ -3807,12 +3976,13 @@ def _entry_line(state_name: str, state: "CallState", ctx) -> str | None:
     user = _history_text(ctx, "user")
     turn = state.turn_text or ""
     if state_name == "booking":
-        if v.get("desired_appointment_location") or _CLINIC_RE.search(user + " " + turn):
+        locs = _tenant_locations()
+        if len(locs) <= 1 or v.get("desired_appointment_location") or _tenant_clinic_re().search(user + " " + turn):
             return None
         if not (v.get("chart_confirmed") == "yes"
                 or "patient-search" in {t["tool"] for t in state.metrics.tools}):
             return None  # booking START rule: the chart check comes first
-        return CLINIC_Q
+        return _tenant_clinic_question() or None
     if state_name == "identity":
         if not (v.get("first_name") and v.get("last_name")) or v.get("name_status") == "refused" \
                 or v.get("date_of_birth"):
@@ -3939,10 +4109,42 @@ def _interpret_answer(question: str, heard: str, confidence):
     """(kind, rewritten | None, clarify | None) for a closed question we know."""
     q, h = question or "", heard or ""
     conf = 1.0 if confidence is None else float(confidence)
-    for kind, qrx, opts in (("clinic", _CLINIC_Q, ((_KATY_ALIAS, "Katy", r"\bkaty\b"),
-                                                    (_SUGAR_ALIAS, "Sugar Land", r"\bsugar ?land\b"))),
-                            ("gender", _GENDER_Q, ((_FEMALE_ALIAS, "female", r"\bfemale\b"),
-                                                    (_MALE_ALIAS, "male", r"\bmale\b")))):
+    locs = _tenant_locations()
+    if _is_legacy_test_clinic(locs):
+        clinic_qrx = _CLINIC_Q
+        clinic_opts = ((_KATY_ALIAS, "Katy", r"\bkaty\b"),
+                       (_SUGAR_ALIAS, "Sugar Land", r"\bsugar ?land\b"))
+        clinic_clarify = _CLARIFY["clinic"]
+    elif len(locs) >= 2:
+        uniq_tokens = _unique_loc_tokens(locs)
+        names = [re.escape(n.strip()) for _, n in locs]
+        all_toks = [re.escape(t) for _, n in locs for t in uniq_tokens.get(n, ())]
+        clinic_qrx = re.compile(
+            r"which (clinic|location|office)|" + r"|".join(names + all_toks),
+            re.I,
+        )
+        opts_list = []
+        for _, n in locs:
+            nm = n.strip()
+            toks = [re.escape(nm)] + [re.escape(t) for t in uniq_tokens.get(n, ())]
+            alias_rx = re.compile(r"\b(?:" + r"|".join(toks) + r")\b", re.I)
+            opts_list.append((alias_rx, nm, rf"\b{re.escape(nm)}\b"))
+        clinic_opts = tuple(opts_list)
+        clinic_clarify = (
+            f"Sorry — was that {locs[0][1]}, or {locs[1][1]}?"
+            if len(locs) == 2
+            else f"Sorry — which location did you want: {', '.join(n for _, n in locs)}?"
+        )
+    else:
+        clinic_qrx, clinic_opts, clinic_clarify = None, (), ""
+
+    checks = []
+    if clinic_qrx is not None:
+        checks.append(("clinic", clinic_qrx, clinic_opts, clinic_clarify))
+    checks.append(("gender", _GENDER_Q, ((_FEMALE_ALIAS, "female", r"\bfemale\b"),
+                                        (_MALE_ALIAS, "male", r"\bmale\b")), _CLARIFY["gender"]))
+
+    for kind, qrx, opts, clarify_line in checks:
         if not qrx.search(q):
             continue
         if kind == "clinic" and _ANY_CLINIC.search(h):
@@ -3955,7 +4157,7 @@ def _interpret_answer(question: str, heard: str, confidence):
             fixed = h if re.search(canon, h, re.I) else _swap_alias(h, rx, word)
             return kind, (fixed if fixed != h else None), None
         if not hits and len(h.split()) <= 4 and conf < 0.9:
-            return kind, None, _CLARIFY[kind]
+            return kind, None, clarify_line
         return kind, None, None
     return None, None, None
 
@@ -3988,15 +4190,15 @@ def _endpointing_for(line: str) -> dict:
         return {}
     if _NAME_READBACK.search(t) or _OPEN_DATA_Q.search(t) and not _CONFIRM_Q.search(t):
         return dict(EP_OPEN_DATA)
-    if _CLOSED_Q.search(t) or _CONFIRM_Q.search(t):
+    if _CLOSED_Q.search(t) or _tenant_clinic_re().search(t) or _CONFIRM_Q.search(t):
         return dict(EP_CLOSED)
     return {}
 
 
 def _tune_endpointing(session, state: "CallState", line: str) -> None:
     want = _endpointing_for(line) or {
-        "min_delay": float(os.getenv("ENDPOINTING_MIN_DELAY", "0.3")),
-        "max_delay": float(os.getenv("ENDPOINTING_MAX_DELAY", "2.0"))}
+        "min_delay": float(os.getenv("ENDPOINTING_MIN_DELAY", "0.2")),
+        "max_delay": float(os.getenv("ENDPOINTING_MAX_DELAY", "1.2"))}
     if want == state.endpointing:
         return
     try:
@@ -4045,6 +4247,34 @@ def _stop_thinking_cover(state: "CallState") -> None:
             pass
         state.think_hold = None
 
+def _is_garbled_transcript(text: str) -> bool:
+    """Detect pure STT symbol noise like 'x ^ 6Y' while preserving valid short/UTF-8 replies."""
+    t = (text or "").strip()
+    if not t:
+        return True
+    weird_syms = sum(1 for ch in t if ch in "^~|`<>\\=_@#$%*[]{}")
+    if weird_syms >= 1 and len(t.split()) <= 5:
+        return True
+    non_space = [ch for ch in t if not ch.isspace()]
+    if not non_space:
+        return True
+    alpha = sum(1 for ch in non_space if ch.isalpha())
+    digit = sum(1 for ch in non_space if ch.isdigit())
+    other_sym = sum(
+        1 for ch in non_space
+        if not ch.isalnum()
+        and not unicodedata.category(ch).startswith("M")
+        and ch not in ".,?!'-:/()"
+    )
+    if other_sym / len(non_space) > 0.2:
+        return True
+    if alpha == 0 and digit == 0:
+        return True
+    if alpha == 1 and digit == 0 and len(non_space) > 1:
+        return True
+    return False
+
+
 class BaseStateAgent(Agent):
     async def on_user_turn_completed(self, turn_ctx: ChatContext, new_message) -> None:
         """P2.3 + P2.9: runs after the caller's turn commits, before the model."""
@@ -4054,6 +4284,13 @@ class BaseStateAgent(Agent):
         heard = new_message.text_content or ""
         asked = next((i.text_content or "" for i in reversed(list(turn_ctx.items))
                       if getattr(i, "type", "") == "message" and getattr(i, "role", "") == "assistant"), "")
+        if _is_garbled_transcript(heard):
+            now = time.monotonic()
+            if now - state.last_drop_recovery_at >= 5.0:
+                state.last_drop_recovery_at = now
+                logger.warning("garbled transcript intercepted (%r) — asking caller to repeat", heard)
+                await _recover_unheard(self.session, state, reason="garbled", explicit_question=asked)
+            raise StopResponse()
         kind, fixed, clarify = _interpret_answer(asked, heard, getattr(new_message, "transcript_confidence", None))
         if kind == "clinic" and getattr(self, "state_name", "") not in ("booking", "reschedule"):
             kind, fixed, clarify = None, None, None  # F1: a clinic INFO question is the model's
@@ -4238,8 +4475,12 @@ class BaseStateAgent(Agent):
         if offer is not None:
             logger.info("B4: empty get-slots result — deterministic alternate offer")
             if offer.endswith("work instead?"):
-                _prefetch_alt_slots(types.SimpleNamespace(session=self.session),
-                                    "744" if offer.endswith("Would Katy work instead?") else "913")
+                alt_code = next(
+                    (code for code, name in _tenant_locations() if f"Would {name} work instead?" in offer),
+                    "",
+                )
+                if alt_code:
+                    _prefetch_alt_slots(types.SimpleNamespace(session=self.session), alt_code)
             return offer
         # Item 4 (F13): a non-empty schedule is read out by code, verbatim —
         # first three days with every time, so the model cannot curate a
@@ -4593,15 +4834,48 @@ class StateAgent(BaseStateAgent):
         # The dynamic grounding blocks (CALL STATE, YOU-ALREADY-SAID,
         # BACKEND-LOOKUPS, forcing) remain per-request — they are structural
         # fixes, not packaging.
+        tenant_block = ""
+        dyn_vars = dict(CONFIG["default_dynamic_variables"])
+        _clinic = None
+        try:
+            from echo_platform.tenant_context import active_language, active_tenant_clinic, build_dynamic_clinic_prompt
+            _clinic = active_tenant_clinic.get()
+            if _clinic is not None:
+                dyn_vars["clinic_name"] = _clinic.name
+                tenant_block = build_dynamic_clinic_prompt(_clinic, active_language.get())
+        except Exception:
+            _clinic = None
+
+        gp_rendered = _adapt_prompt_for_tenant(render(CONFIG["general_prompt"], dyn_vars), _clinic)
+        sp_rendered = _adapt_prompt_for_tenant(
+            render(f"## Current task ({state_name})\n" + (self.state_cfg.get("state_prompt") or ""), dyn_vars),
+            _clinic,
+        )
         super().__init__(
-            instructions=render(CONFIG["general_prompt"],
-                                CONFIG["default_dynamic_variables"])
-            + "\n\n" + render(
-                f"## Current task ({state_name})\n"
-                + (self.state_cfg.get("state_prompt") or ""),
-                CONFIG["default_dynamic_variables"])
-            + ("\n\n" + render(DATE_BLOCK, CONFIG["default_dynamic_variables"]) if DATE_BLOCK else ""),
+            instructions=gp_rendered
+            + "\n\n" + sp_rendered
+            + ("\n\n" + render(DATE_BLOCK, dyn_vars) if DATE_BLOCK else "")
+            + tenant_block,
             chat_ctx=chat_ctx)
+
+    @function_tool(name="search_clinic_kb", description=(
+        "Search the active clinic's isolated Knowledge Base for FAQs, consultation fees, "
+        "insurance, doctor biographies, parking, directions, hours, and policies."
+    ))
+    async def search_clinic_kb(self, context: RunContext, question: str) -> str:
+        from echo_platform.kb import query_clinic_kb
+        from echo_platform.tenant_context import active_tenant_clinic, record_trace_event
+        clinic = active_tenant_clinic.get()
+        if clinic is None:
+            return "Knowledge base is not configured for this session."
+        if not clinic.capabilities.kb_qa:
+            return "Knowledge base Q&A is disabled for this clinic."
+        t0 = time.monotonic()
+        res = await asyncio.to_thread(query_clinic_kb, clinic, question)
+        ms = int((time.monotonic() - t0) * 1000)
+        cites = ", ".join(res.get("citations") or []) or "none"
+        record_trace_event("search_clinic_kb", f"KB ({clinic.clinic_id}) cited [{cites}]: {res['answer'][:100]}", ms=ms)
+        return res["answer"]
 
     def _deterministic_entry(self) -> bool:
         """E2/E4 (F-003): speak the state's fixed first line from code instead of
@@ -4674,8 +4948,17 @@ class NameCollectorAgent(BaseStateAgent):
 
     def __init__(self, chat_ctx: ChatContext | None = None):
         self.cfg = CONFIG["name_collector"]
+        dyn_vars = dict(CONFIG["default_dynamic_variables"])
+        _clinic = None
+        try:
+            from echo_platform.tenant_context import active_tenant_clinic
+            _clinic = active_tenant_clinic.get()
+            if _clinic is not None:
+                dyn_vars["clinic_name"] = _clinic.name
+        except Exception:
+            _clinic = None
         super().__init__(
-            instructions=render(self.cfg["general_prompt"], CONFIG["default_dynamic_variables"]),
+            instructions=_adapt_prompt_for_tenant(render(self.cfg["general_prompt"], dyn_vars), _clinic),
             chat_ctx=chat_ctx,
         )
 
@@ -4692,22 +4975,45 @@ STT_KEYTERMS = ["Sugar Land", "Sugarland", "Katy", "Dr. Doe", "Test Clinic",
                 "follow-up", "new patient"]
 
 
-def _stt():
-    # chirp_3 fails on the default "global" location, hence "us".
-    # min_confidence_threshold: the plugin drops a final below it (default 0.65),
-    # which loses one-word answers ("yes", "Katy"); 0 keeps every final and the
-    # closed-question gate (_interpret_answer) does its own confidence check.
-    return google.STT(model=os.getenv("GOOGLE_STT_MODEL", "chirp_3"),
-                      location=os.getenv("GOOGLE_STT_LOCATION", "us"),
-                      languages="en-US", detect_language=False,
-                      keywords=[(t, 10.0) for t in STT_KEYTERMS],
-                      min_confidence_threshold=float(os.getenv("GOOGLE_STT_MIN_CONFIDENCE", "0")))
+def _stt(clinic=None, lang_code: str = "en"):
+    # Single explicit BCP-47 locale with detect_language=False avoids chirp_3 HTTP 400.
+    # Default to latest_short @ global (~0.45-0.6s across all 6 languages); if chirp_3 is
+    # configured, enable SUPERSHORT endpointing to cut its 2s+ tail latency.
+    lang = "en-US"
+    terms = STT_KEYTERMS
+    try:
+        from echo_platform.tenant_context import stt_keyterms_for_clinic, stt_locale_for_language
+        lang = stt_locale_for_language(lang_code or "en")
+        if clinic is not None:
+            terms = stt_keyterms_for_clinic(clinic)
+    except Exception:
+        pass
+    model = os.getenv("GOOGLE_STT_MODEL", "latest_short")
+    default_loc = "us" if model == "chirp_3" else "global"
+    location = os.getenv("GOOGLE_STT_LOCATION", default_loc)
+    kwargs = dict(
+        model=model,
+        location=location,
+        languages=lang,
+        detect_language=False,
+        keywords=[(t, 10.0) for t in terms],
+        min_confidence_threshold=float(os.getenv("GOOGLE_STT_MIN_CONFIDENCE", "0.35")),
+    )
+    if model == "chirp_3":
+        kwargs["endpointing_sensitivity"] = os.getenv(
+            "GOOGLE_STT_ENDPOINTING", "ENDPOINTING_SENSITIVITY_SUPERSHORT"
+        )
+    return google.STT(**kwargs)
 
 
-def _tts():
+def _tts(clinic=None, lang_code: str = ""):
     # Chirp 3 HD voice, streaming (no SSML when streaming)
-    return google.TTS(voice_name=os.getenv("GOOGLE_TTS_VOICE", "en-US-Chirp3-HD-Kore"),
-                      language="en-US", use_streaming=True)
+    lang = "en-US"
+    voice = os.getenv("GOOGLE_TTS_VOICE", "en-US-Chirp3-HD-Kore")
+    if clinic is not None:
+        from echo_platform.tenant_context import tts_voice_for_clinic
+        lang, voice = tts_voice_for_clinic(clinic, lang_code)
+    return google.TTS(voice_name=voice, language=lang, use_streaming=True)
 
 
 def _llm():
@@ -4747,8 +5053,8 @@ def _turn_handling(detector=None) -> dict:
     return {
         "turn_detection": detector if detector is not None else EnglishModel(),
         "interruption": {"min_words": 2, "min_duration": 0.6},
-        "endpointing": {"min_delay": float(os.getenv("ENDPOINTING_MIN_DELAY", "0.3")),
-                        "max_delay": float(os.getenv("ENDPOINTING_MAX_DELAY", "2.0"))},
+        "endpointing": {"min_delay": float(os.getenv("ENDPOINTING_MIN_DELAY", "0.2")),
+                        "max_delay": float(os.getenv("ENDPOINTING_MAX_DELAY", "1.2"))},
         # I9 (RM_MzqYaJRSdznr 2026-09-25): the framework defaults (enabled, 3
         # retries, 10 s) ran three speculative LLM passes during one 9 s caller
         # sentence, and their tool calls executed. Short answers keep the
@@ -4823,53 +5129,160 @@ def attach_turn_logger(session: AgentSession, state: CallState):
     @session.on("conversation_item_added")
     def _log_said(ev):
         it = getattr(ev, "item", None)
-        if getattr(it, "role", "") == "assistant":
+        role = getattr(it, "role", "")
+        txt = getattr(it, "text_content", "") or ""
+        if role == "user" and txt:
+            try:
+                from echo_platform.tenant_context import publish_transcript_event
+                publish_transcript_event("Caller", txt)
+            except Exception:
+                pass
+        if role == "assistant":
             _record_turn(state, it)
-            if getattr(it, "text_content", ""):
-                logger.info("SAID: %s", it.text_content)
-                _tune_endpointing(session, state, it.text_content)
-                if "?" in it.text_content and _VISIT_Q_RE.search(it.text_content):
+            if txt:
+                logger.info("SAID: %s", txt)
+                try:
+                    from echo_platform.tenant_context import active_tenant_clinic, publish_transcript_event
+                    _c = active_tenant_clinic.get()
+                    publish_transcript_event(f"{_c.name} AI" if _c else "Echo.ai", txt)
+                except Exception:
+                    pass
+                _tune_endpointing(session, state, txt)
+                if "?" in txt and _VISIT_Q_RE.search(txt):
                     state.vars["visit_type_asked"] = "yes"  # D2
-                # I15 (L1 control 2026-09-26): "Understood. Goodbye." with no
-                # end_call, twice in a row — the prompt's "call end_call in that
-                # same turn" is mechanical, so code keeps it, the moment the
-                # line has played (this event fires after playout)
-                if GOODBYE_RE.search(it.text_content) and not state.ending \
-                        and not _is_code_spoken(it.text_content):
+                if GOODBYE_RE.search(txt) and not state.ending \
+                        and not _is_code_spoken(txt):
                     asyncio.create_task(_goodbye_backstop(session, state))
 
 
+async def _recover_unheard(session: AgentSession, state: CallState, reason: str = "drop", explicit_question: str = "") -> bool:
+    """Immediately apologize when audio drops or is garbled and re-ask the active question."""
+    if state.ending or state.tools_in_flight:
+        return False
+    sp = getattr(session, "current_speech", None)
+    if getattr(session, "agent_state", "") == "speaking" or (sp is not None and not sp.done()):
+        return False
+    lang = "en"
+    try:
+        from echo_platform.tenant_context import LANGUAGE_LOCALE, active_language
+        lang = (state.vars.get("active_language") or active_language.get() or "en").lower()
+    except Exception:
+        LANGUAGE_LOCALE = {"en": ("en-US", "", "English")}
+    q = explicit_question or _open_question(list(getattr(getattr(session, "history", None), "items", []) or []))
+    # Extract just the trailing sentence if multi-sentence so re-ask is crisp
+    q_short = ""
+    if q:
+        parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", q.strip()) if p.strip()]
+        q_short = next((p for p in reversed(parts) if p.endswith("?")), parts[-1] if parts else "")
+    if lang == "en":
+        if q_short and not q_short.lower().startswith("sorry, i wasn't able"):
+            line = f"Sorry, I wasn't able to hear you clearly. {q_short}"
+        else:
+            line = "Sorry, I wasn't able to hear you clearly. Could you repeat that for me?"
+        try:
+            session.say(line)
+            logger.info("UNHEARD RECOVERY (%s): %r", reason, line)
+            return True
+        except RuntimeError as e:
+            logger.debug("unheard recovery say skipped: %s", e)
+            return False
+    lang_name = LANGUAGE_LOCALE.get(lang, ("", "", "the caller's language"))[2]
+    try:
+        session.generate_reply(
+            instructions=(
+                f"You could not hear or understand what the caller just said ({reason}). "
+                f"Briefly apologize in {lang_name} ('Sorry, I wasn't able to hear you clearly') "
+                "and politely ask them to repeat or answer the pending question."
+            )
+        )
+        return True
+    except RuntimeError as e:
+        logger.debug("unheard recovery generate_reply skipped: %s", e)
+        return False
+
+
 def attach_silence_tracker(session: AgentSession, state: CallState):
-    """U9 — the only way to know whether §4's flow changes did anything.
-    'It feels better' is not a result; MSG is."""
+    """U9 + active STT-drop recovery."""
     m = state.metrics
+
+    def _cancel_drop_task():
+        t = state.drop_recovery_task
+        if t is not None and not getattr(t, "done", lambda: True)():
+            t.cancel()
+        state.drop_recovery_task = None
 
     @session.on("agent_state_changed")
     def _agent(ev):
-        m.set_agent(getattr(ev, "new_state", None) == "speaking", time.monotonic())
-        if getattr(ev, "new_state", None) == "speaking":
+        speaking = getattr(ev, "new_state", None) == "speaking"
+        m.set_agent(speaking, time.monotonic())
+        if speaking:
             _stop_thinking_cover(state)  # P2.5
+            _cancel_drop_task()
+        else:
+            state.last_real_activity_at = time.monotonic()
 
     @session.on("user_state_changed")
     def _user(ev):
         speaking = getattr(ev, "new_state", None) == "speaking"
-        if speaking and m.speech_started():
-            logger.warning("STT DROP: the caller's previous utterance produced no "
-                           "transcript — they are repeating themselves (%d of %d "
-                           "episodes this call)", m.stt_misses, m.speech_episodes)
-        m.set_user(speaking, time.monotonic())
+        now = time.monotonic()
         if speaking:
-            state.user_spoke_at = time.monotonic()  # G1
+            _cancel_drop_task()
+            if m.speech_started():
+                state.consecutive_stt_drops += 1
+                logger.warning("STT DROP: the caller's previous utterance produced no "
+                               "transcript — they are repeating themselves (%d of %d "
+                               "episodes this call; consecutive=%d)",
+                               m.stt_misses, m.speech_episodes, state.consecutive_stt_drops)
+                if (state.consecutive_stt_drops >= 2
+                        and now - state.last_drop_recovery_at >= 6.0
+                        and not state.ending and not state.tools_in_flight
+                        and not m.agent_speaking):
+                    state.last_drop_recovery_at = now
+                    try:
+                        asyncio.get_running_loop().create_task(
+                            _recover_unheard(session, state, reason="consecutive_stt_drops")
+                        )
+                    except RuntimeError:
+                        pass
+            m.set_user(True, now)
+            state.user_spoke_at = now  # G1
+        else:
+            m.set_user(False, now)
+            # Schedule a quick post-speech check if caller stops speaking without a final transcript
+            async def _check_post_speech_drop(spoke_ts: float):
+                await asyncio.sleep(2.5)
+                if state.ending or state.tools_in_flight or m.user_speaking or m.agent_speaking:
+                    return
+                if state.user_text_at >= spoke_ts:
+                    return
+                if time.monotonic() - state.last_drop_recovery_at < 6.0:
+                    return
+                q = _open_question(list(getattr(getattr(session, "history", None), "items", []) or []))
+                if not q and state.consecutive_stt_drops < 1:
+                    return
+                state.last_drop_recovery_at = time.monotonic()
+                await _recover_unheard(session, state, reason="post_speech_no_transcript")
+
+            try:
+                state.drop_recovery_task = asyncio.get_running_loop().create_task(
+                    _check_post_speech_drop(now)
+                )
+            except RuntimeError:
+                pass
 
     @session.on("user_input_transcribed")
     def _transcribed(ev):
         if getattr(ev, "is_final", False) and (getattr(ev, "transcript", "") or "").strip():
-            m.transcript_arrived(time.monotonic())
-            state.user_text_at = time.monotonic()  # G1
+            _cancel_drop_task()
+            now = time.monotonic()
+            m.transcript_arrived(now)
+            state.user_text_at = now  # G1
+            state.last_real_activity_at = now
+            state.consecutive_stt_drops = 0
             state.nudges = 0  # I7: the caller's WORDS reset the escalation, not a VAD blip (I17)
 
 
-IDLE_NUDGE_S = float(os.getenv("IDLE_NUDGE_S", "7"))
+IDLE_NUDGE_S = float(os.getenv("IDLE_NUDGE_S", "4.5"))
 IDLE_MAX_NUDGES = 2
 
 _NUDGE = (
@@ -4915,8 +5328,12 @@ def attach_idle_watchdog(session: AgentSession, state: CallState):
             if sp is not None and not sp.done():
                 continue
             q = _open_question(list(getattr(getattr(session, "history", None), "items", []) or []))
-            patience = IDLE_NUDGE_S * (2 if q else 1)
-            if now - m.silence_since < patience or now - state.last_nudge < patience:
+            patience = min(IDLE_NUDGE_S * 1.4, 6.5) if q else IDLE_NUDGE_S
+            silent_anchor = m.silence_since
+            if state.last_real_activity_at and state.last_real_activity_at < m.silence_since and state.consecutive_stt_drops >= 1:
+                # Don't let silent VAD blips reset the question patience indefinitely
+                silent_anchor = max(state.last_real_activity_at, m.silence_since - 3.0)
+            if now - silent_anchor < patience or now - state.last_nudge < patience:
                 continue
             state.last_nudge = now
             if q:
@@ -4972,8 +5389,8 @@ def _vad():
     silence window is what every turn waited — the end-of-turn check only runs
     after it (audio_recognition.py:1467-1481), which hid min_delay entirely and
     made stop->commit a flat 0.59-0.62 s on all 33 turns."""
-    return silero.VAD.load(min_speech_duration=float(os.getenv("VAD_MIN_SPEECH", "0.05")),
-                           activation_threshold=float(os.getenv("VAD_THRESHOLD", "0.5")),
+    return silero.VAD.load(min_speech_duration=float(os.getenv("VAD_MIN_SPEECH", "0.12")),
+                           activation_threshold=float(os.getenv("VAD_THRESHOLD", "0.55")),
                            min_silence_duration=float(os.getenv("VAD_MIN_SILENCE", "0.30")))
 
 
@@ -4985,11 +5402,58 @@ def prewarm(proc: JobProcess):
 async def entrypoint(ctx: JobContext):
     state = CallState(vars=dict(CONFIG["default_dynamic_variables"]))
 
-    tts = _tts()
+    # Multi-tenant pre-call routing: resolve ClinicTenant from room/participant metadata or SIP
+    tenant_clinic = None
+    tenant_connector = None
+    tenant_trace: list[dict] = []
+    call_id = f"call-{int(time.time())}"
+    call_channel = "web"
+    lang_hint = "en"
+    try:
+        from echo_platform.routing import extract_clinic_id_from_room_metadata, resolve_clinic_for_sip
+        from echo_platform.tenant_context import active_language, bind_tenant_session, persist_call_outcome
+        from echo_platform.tenants import get_clinic
+
+        await ctx.connect()
+        room_meta = getattr(ctx.room, "metadata", "") or ""
+        part_meta = ""
+        for p in (getattr(ctx.room, "remote_participants", None) or {}).values():
+            if getattr(p, "metadata", ""):
+                part_meta = p.metadata
+                break
+        clinic_id, meta = extract_clinic_id_from_room_metadata(room_meta, part_meta)
+        if clinic_id:
+            tenant_clinic = get_clinic(clinic_id)
+            call_id = meta.get("call_id") or call_id
+            call_channel = meta.get("channel") or "web"
+            lang_hint = (meta.get("language_hint") or "en").lower()
+            if tenant_clinic is None or tenant_clinic.status == "inactive":
+                logger.warning("Rejected call for unknown/inactive clinic_id=%s", clinic_id)
+                return
+        else:
+            # Check SIP dialed number, else fallback to clinic-test for local console mode
+            caller_p = _sip_caller()
+            to_num = (dict(getattr(caller_p, "attributes", None) or {})).get("sip.trunkPhoneNumber", "") if caller_p else ""
+            if to_num:
+                tenant_clinic = resolve_clinic_for_sip(to_num)
+                call_channel = "sip"
+            else:
+                tenant_clinic = get_clinic("clinic-test")
+        active_language.set(lang_hint)
+        if tenant_clinic is not None:
+            tenant_connector, tenant_trace = bind_tenant_session(tenant_clinic, call_id, room=ctx.room)
+            logger.info("Multi-tenant session bound: clinic_id=%s call_id=%s channel=%s lang=%s",
+                        tenant_clinic.clinic_id, call_id, call_channel, lang_hint)
+    except Exception as exc:
+        logger.warning("Multi-tenant resolution fallback (%s); running default Phase 1 mode", exc)
+        tenant_clinic = None
+
+    stt = _stt(tenant_clinic, lang_hint)
+    tts = _tts(tenant_clinic, lang_hint)
     llm = _llm()
     session = AgentSession(
         userdata=state,
-        stt=_stt(),
+        stt=stt,
         llm=llm,
         tts=tts,
         vad=ctx.proc.userdata.get("vad") or _vad(),
@@ -5035,6 +5499,39 @@ async def entrypoint(ctx: JobContext):
             state.disconnection_reason = "user_hangup"
         state.ending = True  # I15: the caller hung up; nothing left to say
 
+    @ctx.room.on("data_received")
+    def _on_data(packet):
+        try:
+            raw = getattr(packet, "data", packet)
+            topic = getattr(packet, "topic", "") or ""
+            if topic and topic != "echo.control":
+                return
+            msg = json.loads(raw.decode("utf-8"))
+            if msg.get("type") == "echo.set_language" and msg.get("language"):
+                code = str(msg["language"]).lower()
+                from echo_platform.tenant_context import (
+                    LANGUAGE_LOCALE,
+                    active_language,
+                    record_trace_event,
+                    stt_locale_for_language,
+                    tts_voice_for_clinic,
+                )
+                new_loc = stt_locale_for_language(code)
+                tts_loc, new_voice = tts_voice_for_clinic(tenant_clinic, code) if tenant_clinic else (new_loc, f"{new_loc}-Chirp3-HD-Kore")
+                stt.update_options(languages=new_loc, detect_language=False)
+                tts.update_options(language=tts_loc, voice_name=new_voice)
+                active_language.set(code)
+                state.vars["active_language"] = code
+                lang_name = LANGUAGE_LOCALE.get(code, ("", "", code.upper()))[2]
+                record_trace_event("set_language", f"Switched live STT+TTS to {lang_name} ({new_loc})", ms=10)
+                logger.info("Switched live language to %s (%s / %s)", code, new_loc, new_voice)
+                if not state.ending:
+                    session.generate_reply(
+                        instructions=f"Briefly confirm in {lang_name} that you will continue assisting the caller in {lang_name}, and ask how you can help."
+                    )
+        except Exception as exc:
+            logger.warning("data_received handler error: %s", exc)
+
     call_log = post_call.CallLog()
     logging.getLogger().addHandler(call_log)
 
@@ -5052,11 +5549,27 @@ async def entrypoint(ctx: JobContext):
         except Exception:
             cost = None
             logger.exception("cost emit failed")
-        # office message / refill request -> the EHR (the reference sent it in the post-call webhook)
+        # office message / refill request -> tenant EHR + Firestore CallBrief/Escalation
         try:
-            await asyncio.wait_for(post_call.save_office_message(state), 10)
+            if tenant_connector is not None and tenant_clinic is not None:
+                v = state.vars or {}
+                msg = v.get("message_for_office", "") or v.get("reason_for_transfer", "")
+                if msg:
+                    cname = " ".join(x for x in (v.get("first_name", ""), v.get("last_name", "")) if x).strip()
+                    await asyncio.wait_for(
+                        tenant_connector.save_message(cname, state.from_number or v.get("phone_number", ""), msg),
+                        10,
+                    )
+                from echo_platform.tenant_context import active_language
+                await asyncio.wait_for(
+                    persist_call_outcome(tenant_clinic, call_id, call_channel, state, tenant_trace, active_language.get() or lang_hint or "en"),
+                    10,
+                )
+                await tenant_connector.close()
+            else:
+                await asyncio.wait_for(post_call.save_office_message(state), 10)
         except Exception:
-            logger.exception("office message save failed")
+            logger.exception("office message / call brief save failed")
         analysis = None
         try:
             analysis = await post_call.emit(session, state, CONFIG)
@@ -5094,7 +5607,9 @@ async def entrypoint(ctx: JobContext):
     state.vars.setdefault("user_number", state.from_number or "unknown")
     # repeat-caller memory: fetched during the greeting, used once name + DOB match (_prior_calls)
     state.prior_task = asyncio.create_task(post_call.recent_calls(state.from_number))
-    await session.say(render_runtime(CONFIG["begin_message"], state.vars))
+    greeting = (tenant_clinic.greeting if tenant_clinic and tenant_clinic.greeting
+                else render_runtime(CONFIG["begin_message"], state.vars))
+    await session.say(greeting)
     # G (F-007): a second audio track ("background_audio") for the hold ambience
     # under backend waits; mixed for the caller by the SFU. Started after the
     # greeting so it never delays first audio. Failure = the old silence.
@@ -5112,6 +5627,9 @@ if __name__ == "__main__":
     # on_shutdown runs the office-message save, the post-call webhooks and the website push
     # (25 s cap); the 10 s default killed the push mid-upload (call of 2026-10-26 17:48 UTC, Front
     # Door: ClientDisconnected after 423 KB), so give the hook room to finish.
+    worker_port = int(os.getenv("PORT", "8080")) if os.getenv("K_SERVICE") else int(os.getenv("WORKER_PORT", "0"))
     cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint, prewarm_fnc=prewarm,
                               agent_name=os.getenv("AGENT_NAME", ""),
+                              num_idle_processes=int(os.getenv("WORKER_IDLE_PROCESSES", "2")),
+                              port=worker_port,
                               shutdown_process_timeout=90))

@@ -1797,9 +1797,14 @@ def _item8_checks():
         assert A._stt() == "stt"
     finally:
         A.google.STT = orig
-    assert seen == {"model": "chirp_3", "location": "us", "languages": "en-US", "detect_language": False,
-                    "keywords": [(t, 10.0) for t in A.STT_KEYTERMS],
-                    "min_confidence_threshold": 0.0}, seen
+    assert seen == {
+        "model": os.getenv("GOOGLE_STT_MODEL", "latest_short"),
+        "location": os.getenv("GOOGLE_STT_LOCATION", "global"),
+        "languages": "en-US",
+        "detect_language": False,
+        "keywords": [(t, 10.0) for t in A.STT_KEYTERMS],
+        "min_confidence_threshold": float(os.getenv("GOOGLE_STT_MIN_CONFIDENCE", "0.35")),
+    }, seen
     assert "Katy" in A.STT_KEYTERMS and "Sugar Land" in A.STT_KEYTERMS
     print("OK — Item 8/F11: STT keyterms configured (Sugar Land, Katy, Dr. Doe, ...)")
     _a_checks()
@@ -1865,8 +1870,8 @@ def _cdh_checks():
     assert A._tool_cfg("book-appointment")["timeout_ms"] == 25000
     assert A._tool_cfg("cancel-appointment")["timeout_ms"] == 25000
     th = A._turn_handling(detector="stub")  # EnglishModel() needs a job context
-    assert th["endpointing"] == {"min_delay": 0.3, "max_delay": 2.0} and th["interruption"]["min_words"] == 2, th  # P1.1/P1.2
-    print("OK — C/D/H: LLM 6 s x2, tool timeouts 20/40/25 s, endpointing 0.3 / 2.0 s")
+    assert th["endpointing"] == {"min_delay": 0.2, "max_delay": 1.2} and th["interruption"]["min_words"] == 2, th  # P1.1/P1.2
+    print("OK — C/D/H: LLM 6 s x2, tool timeouts 20/40/25 s, endpointing 0.2 / 1.2 s")
     # A (F-006), the cost row: latency arrays + tools ride along (no POST: COSTLOG_ENABLED=0)
     from test_clinic_agent import post_call
     st = A.CallState(); st.metrics.turns.append({"e2e": 1.5, "ttft": 0.7}); st.metrics.eou.append(0.6)
@@ -2863,7 +2868,7 @@ def _wsc_checks():
     m = A.CallMetrics()
     m.set_user(True, 1.0); m.set_user(False, 1.2)
     assert m.caller_waiting(), "a short 'Okay.' is a caller turn"
-    assert th["endpointing"]["min_delay"] == 0.3 and th["endpointing"]["max_delay"] == 2.0
+    assert th["endpointing"]["min_delay"] == 0.2 and th["endpointing"]["max_delay"] == 1.2
     os.environ["VAD_MIN_SPEECH"] = "0.2"; os.environ["VAD_THRESHOLD"] = "0.6"
     try:
         loaded = {}
